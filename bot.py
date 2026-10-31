@@ -24,6 +24,7 @@ from logging import handlers as log_handlers
 from datetime import datetime
 
 from helpers import strings, constants
+from helpers.modified_tele_update import CommandsMapping
 from helpers.rcv_tally import RCVTally
 from py_rcv import PyEliminationStrategies
 from tele_helpers import ModifiedTeleUpdate
@@ -61,6 +62,7 @@ from database import (
 )
 from poll_service import PollService, UserRegistrationStatus, CallbackCommands
 from tele_helpers import TelegramHelpers
+
 
 # https://stackoverflow.com/questions/15892946/
 # We should empty root.handlers before calling basicConfig() method.
@@ -263,7 +265,7 @@ class RankedChoiceBot(PollService):
             Command.DONE, 'finish creating a poll or ranked vote'
         )])
 
-    def get_commands_mapping(self):
+    def get_commands_mapping(self) -> CommandsMapping:
         return {
             Command.USER_DETAILS: self.user_details_handler,
             Command.CHAT_DETAILS: self.chat_details_handler,

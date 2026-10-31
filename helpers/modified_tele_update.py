@@ -1,4 +1,4 @@
-from typing import Dict, Callable, Coroutine
+from typing import Dict, Callable, TypeAlias, Awaitable, Any
 
 from database import Users
 from telegram import Update as BaseTeleUpdate, User as TeleUser
@@ -42,6 +42,5 @@ class ModifiedTeleUpdate(object):
         return message.chat.type != 'private'
 
 
-CommandsMapping = Dict[
-    Command, Callable[[ModifiedTeleUpdate, ...], Coroutine]
-]
+CommandHandler: TypeAlias = Callable[[ModifiedTeleUpdate, ...], Awaitable[Any]]
+CommandsMapping: TypeAlias = Dict[Command, CommandHandler]

@@ -32,9 +32,15 @@ class Command(StrEnum):
     HAS_VOTED = "has_voted"
     VIEW_VOTES = "view_votes"
     VIEW_VOTERS = "view_voters"
+
+    CREATE_CHECKLIST = "checklist_create"
+    VIEW_CHECKLISTS = "checklist_view"
+    VIEW_CHECKLIST = "checklist"
+    EDIT_CHECKLIST = "checklist_edit"
+    DELETE_CHECKLIST = "checklist_delete"
+
     DELETE_ACCOUNT = "delete_account"
     DONE = "done"
-
     SET_MAX_VOTERS = "set_max_voters"
     PAY_SUPPORT = "paysupport"
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import dataclasses
 
+from helpers.commands import Command
 from result import Result, Ok, Err
 from telegram.constants import ParseMode
 
@@ -10,7 +11,7 @@ from handlers.checklist import Checklist
 from helpers.constants import (
     CHECKLIST_MAX_NAME_LENGTH, CHECKLIST_ITEM_MAX_LENGTH
 )
-from telegram import Message, User as TeleUser
+from telegram import Message
 from telegram.ext import ContextTypes
 
 from database import db, Users, SubscriptionTiers
@@ -21,7 +22,7 @@ from database.checklist_models import (
 )
 from handlers.base_handler import BaseMessageHandler
 from helpers.message_buillder import MessageBuilder
-from helpers.modified_tele_update import ModifiedTeleUpdate
+from helpers.modified_tele_update import ModifiedTeleUpdate, CommandsMapping
 from helpers.strings import READ_SUBSCRIPTION_TIER_FAILED
 from tele_helpers import TelegramHelpers
 
@@ -31,6 +32,7 @@ class ChecklistBuilderTemplate(object):
     creator_id: UserID
     name: str = ''
     items: list[str] = dataclasses.field(default_factory=list)
+    # TODO: technically this can be looked up from the user I believe
     subscription_tier: SubscriptionTiers = SubscriptionTiers.FREE
 
     def validate_params(self) -> Result[None, MessageBuilder]:
@@ -122,9 +124,9 @@ class ChecklistBuilderTemplate(object):
                 BoundRowFields[ChecklistItemModel]
             ] = []
 
-            for item in self.items:
+            for k, item in enumerate(self.items):
                 checklist_item_row = ChecklistItemModel.build_from_fields(
-                    checklist_id=checklist.id, name=item
+                    checklist_id=checklist.id, name=item, ordering=k
                 )
                 checklist_item_rows.append(checklist_item_row)
 
@@ -133,7 +135,14 @@ class ChecklistBuilderTemplate(object):
 
 
 class ChecklistCommandHandlers(BaseMessageHandler):
-
+    def get_commands_mapping(self) -> CommandsMapping:
+        return {
+            Command.CREATE_CHECKLIST: self.create_checklist,
+            Command.VIEW_CHECKLISTS: self.view_checklists,
+            Command.VIEW_CHECKLIST: self.view_checklist,
+            Command.EDIT_CHECKLIST: self.edit_checklist,
+            Command.DELETE_CHECKLIST: self.delete_checklist
+        }
 
     async def handle_messages(
         self, update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,

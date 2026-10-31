@@ -9,7 +9,7 @@ from database.db_helpers import UserID, EmptyField, Empty, BoundRowFields
 from database.setup import database_proxy, BaseModel
 
 from enum import StrEnum
-from typing import TypeVar, Type, Self
+from typing import TypeVar, Type, Self, Any
 from abc import ABCMeta, abstractmethod
 from result import Result, Ok, Err
 from helpers import constants
@@ -27,6 +27,7 @@ class ChatContextStateTypes(StrEnum):
     PAY_SUPPORT = "PAY_SUPPORT"
     CLOSE_POLL = "CLOSE_POLL"
     EDIT_POLL_TITLE = "EDIT_POLL_TITLE"
+    EDIT_CHECKLIST = "EDIT_CHECKLIST"
     VOTE = "VOTE"
 
 
@@ -54,7 +55,7 @@ class CallbackContextState(BaseModel):
         except ValueError as e:
             return Err(e)
 
-    def deserialize_state(self) -> dict[str, any]:
+    def deserialize_state(self) -> dict[str, Any]:
         return json.loads(self.state)
 
     @classmethod
@@ -82,7 +83,7 @@ class CallbackContextState(BaseModel):
         if state is not Empty:
             serialized_state = state.dump_to_json_str()
 
-        return BoundRowFields(cls, {
+        return BoundRowFields[Self](cls, {
             cls.user: user_id, cls.chat_id: chat_id,
             cls.context_type: raw_context_type,
             cls.state: serialized_state

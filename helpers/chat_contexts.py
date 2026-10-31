@@ -357,3 +357,27 @@ class ClosePollChatContext(SerializableChatContext):
 
     def get_context_type(self) -> ChatContextStateTypes:
         return ChatContextStateTypes.CLOSE_POLL
+
+
+class EditChecklistChatContext(SerializableChatContext):
+    chat_id: int
+    user_id: int
+    checklist_id: int
+    """
+    Iew items to insert, keyed by the ID of the existing item
+    to insert said new item before
+    I.e., {1: "Potato"} would be to insert new item "Potato" before 
+    the item with an ID of #1 
+    """
+    item_inserts_before: dict[int, str]
+    item_edits: dict[int, str]
+    deletions: set[int]
+
+    def get_user_id(self) -> UserID:
+        return UserID(self.user_id)
+
+    def get_chat_id(self) -> int:
+        return self.chat_id
+
+    def get_context_type(self) -> ChatContextStateTypes:
+        return ChatContextStateTypes.EDIT_CHECKLIST
