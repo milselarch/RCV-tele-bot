@@ -30,7 +30,7 @@ CREATE TABLE users (
 
 CREATE TABLE polls (
     id            INT AUTO_INCREMENT PRIMARY KEY,
-    desc          TEXT NOT NULL,
+    `desc`        TEXT NOT NULL,
     creator_id    BIGINT NOT NULL,
     max_voters    INT NOT NULL,
     num_voters    INT NOT NULL,

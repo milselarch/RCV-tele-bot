@@ -8,7 +8,7 @@
 //!
 //! | python module                      | rust module       |
 //! |------------------------------------|-------------------|
-//! | `database/database.py` (Polls etc) | `polls`, `chatwhitelist`, `pollvoters`, `usernamewhitelist`, `polloptions`, `voterrankings`, `pollwinners`, `supporttickets` |
+//! | `database/database.py` (Polls etc) | `polls`, `chatwhitelist`, `pollvoters`, `usernamewhitelist`, `polloptions`, `voterankings`, `pollwinners`, `supporttickets` |
 //! | `database/users.py`                | `users`           |
 //! | `database/payments.py`             | `payments`        |
 //! | `database/callback_context_state.py` | `contexts`    |

@@ -58,15 +58,21 @@ pub fn poll_voter_get_or_create(
     poll_id: i32,
     user_id: i64,
 ) -> Result<(PollVoter, bool), DbError> {
-    let inserted = diesel::insert_or_ignore_into(pv::table)
+    // `created` via pre-insert existence check (affected count is unreliable
+    // for INSERT IGNORE — see whitelists::get_or_create).
+    let existed: bool = diesel::select(diesel::dsl::exists(
+        pv::table.filter(pv::poll_id.eq(poll_id).and(pv::user_id.eq(user_id))),
+    ))
+    .get_result(conn)?;
+    diesel::insert_or_ignore_into(pv::table)
         .values(NewPollVoter { poll_id, user_id: Some(user_id) })
-        .execute(conn)? as i64;
+        .execute(conn)?;
     let voter = not_found(
         pv::table
             .filter(pv::poll_id.eq(poll_id).and(pv::user_id.eq(user_id)))
             .first::<PollVoter>(conn)
     )?;
-    Ok((voter, inserted > 0))
+    Ok((voter, !existed))
 }
 
 /// Fetch the poll-voter registration for (poll, user) if it exists.

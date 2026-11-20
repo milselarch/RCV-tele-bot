@@ -13,7 +13,8 @@ pub fn get_by_tele_id(
     conn: &mut MysqlConnection,
     tele_id: i64,
 ) -> Result<User, DbError> {
-    not_found(u::table.find(tele_id).first::<User>(conn))
+    // NOTE: query by the tele_id column, NOT by primary key (find() uses id).
+    not_found(u::table.filter(u::tele_id.eq(tele_id)).first::<User>(conn))
 }
 
 /// Get-or-create a user by telegram id.
@@ -26,13 +27,19 @@ pub fn get_or_create_by_tele_id(
     conn: &mut MysqlConnection,
     tele_id: i64,
 ) -> Result<(User, bool), DbError> {
-    let inserted = diesel::insert_or_ignore_into(u::table)
+    // `created` via pre-insert existence check (see whitelists::get_or_create
+    // for why the driver's affected count is unusable for INSERT IGNORE).
+    let existed: bool = diesel::select(diesel::dsl::exists(
+        u::table.filter(u::tele_id.eq(tele_id)),
+    ))
+    .get_result(conn)?;
+    diesel::insert_or_ignore_into(u::table)
         .values(NewUser::new(tele_id, None))
-        .execute(conn)? as i64;
+        .execute(conn)?;
     let user = not_found(
         u::table.filter(u::tele_id.eq(tele_id)).first::<User>(conn)
     )?;
-    Ok((user, inserted > 0))
+    Ok((user, !existed))
 }
 
 /// Batch-insert users, silently skipping rows whose `tele_id` already exists

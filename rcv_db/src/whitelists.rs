@@ -23,9 +23,14 @@ pub fn get_or_create(
     poll_id: i32,
     chat_id: i64,
 ) -> Result<(ChatWhitelist, bool)> {
-    // Atomic upsert keyed on the unique (poll_id, chat_id). INSERT with
-    // ON DUPLICATE KEY UPDATE (no-op) makes concurrent calls safe.
-    let n = diesel::insert_into(cw_tbl::table)
+    // `created` from a pre-insert existence check: the driver reports a
+    // non-zero affected count even for the ignored (duplicate) insert, so it
+    // cannot distinguish the two cases. INSERT-IGNORE still keeps it atomic.
+    let existed: bool = diesel::select(diesel::dsl::exists(
+        cw_tbl::table.filter(cw_tbl::poll_id.eq(poll_id)).filter(cw_tbl::chat_id.eq(chat_id)),
+    ))
+    .get_result(conn)?;
+    diesel::insert_into(cw_tbl::table)
         .values((
             cw_tbl::poll_id.eq(poll_id),
             cw_tbl::chat_id.eq(chat_id),
@@ -38,7 +43,7 @@ pub fn get_or_create(
         .filter(cw_tbl::poll_id.eq(poll_id))
         .filter(cw_tbl::chat_id.eq(chat_id))
         .first::<ChatWhitelist>(conn)?;
-    Ok((row, n == 1))
+    Ok((row, !existed))
 }
 
 /// `ChatWhitelist.is_whitelisted(poll_id, chat_id)`
