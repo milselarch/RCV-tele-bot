@@ -1,26 +1,83 @@
 //! Integration tests against a real MariaDB/MySQL instance.
 //!
-//! Skipped (not failed) unless `DATABASE_URL` is set, e.g.
-//! `mysql://rcv:rcv@localhost/rcv_test`. Tables created by
-//! `connect`'s init path / `rcv_db::connection::create_tables` are
-//! assumed to match `rcv_bot/migrations/001_migrations.py`.
+//! Skipped (not failed) unless `RCV_DB_TEST_URL` or `DATABASE_URL` is set,
+//! e.g. `mysql://rcv:rcv@localhost:3307/rcv_test`.
+//! The tables are (re)created from `tests/production_schema.sql` — the live
+//! production DDL — so these tests exercise the real column set/nullability/
+//! indexes rather than the crate's own assumptions.
 
 use diesel::mysql::MysqlConnection;
+use diesel::RunQueryDsl;
 use rcv_db::models::*;
 use rcv_db::types::{ChatContextType, MessageContextType};
 
-fn test_env() -> Option<MysqlConnection> {
-    let url = std::env::var("DATABASE_URL").ok()?;
-    let mut conn = rcv_db::connection::connect_url(&url).unwrap();
-    // make tables exist (idempotent)
-    rcv_db::connection::create_tables(&mut conn).unwrap();
-    Some(conn)
+/// A fixed timestamp for NOT NULL datetime columns in tests.
+fn ts() -> chrono::NaiveDateTime {
+    chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap().naive_utc()
+}
+
+/// Refuse to run destructive tests against a non-test database.
+fn assert_test_db(url: &str) {
+    let lower = url.to_lowercase();
+    assert!(
+        lower.contains("rcv_test") || lower.contains("test"),
+        "refusing to run destructive tests against a non-test database: {url}"
+    );
+}
+
+/// The tests share a small set of well-known tele_ids, so they must run
+/// one at a time against the single shared test database.
+#[allow(dead_code)]
+struct TestLock(std::sync::MutexGuard<'static, ()>);
+
+static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn apply_fixture(url: &str) {
+    let sql = std::fs::read_to_string("tests/production_schema.sql")
+        .expect("tests/production_schema.sql missing (run from crate dir)");
+    let mut buf = String::new();
+    let mut stmts: Vec<String> = Vec::new();
+    for line in sql.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("--") { continue; }
+        buf.push_str(line);
+        buf.push(' ');
+        if t.ends_with(';') {
+            stmts.push(buf.trim().trim_end_matches(';').to_string());
+            buf.clear();
+        }
+    }
+    if !buf.trim().is_empty() {
+        stmts.push(buf.trim().trim_end_matches(';').to_string());
+    }
+
+    let mut conn = rcv_db::connection::connect_url(url).unwrap();
+    for st in &stmts {
+        diesel::sql_query(st)
+            .execute(&mut conn)
+            .unwrap_or_else(|e| panic!("fixture statement failed: {e}\n  SQL: {st}"));
+    }
+}
+
+/// Connect, apply the production schema fixture, and hold the exclusive test
+/// lock for the duration of the calling test.
+fn test_env() -> Option<(MysqlConnection, TestLock)> {
+    let url = std::env::var("RCV_DB_TEST_URL")
+        .or_else(|_| std::env::var("DATABASE_URL"))
+        .ok()?;
+    assert_test_db(&url);
+
+    let guard = TEST_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    apply_fixture(&url);
+
+    Some((rcv_db::connection::connect_url(&url).unwrap(), TestLock(guard)))
 }
 
 const TELE_A: i64 = 9_900_000_1;
 const TELE_B: i64 = 9_900_000_2;
 
-/// (re)create a deterministic test user; callers must hold an open conn
 fn ensure_user(conn: &mut MysqlConnection, tele: i64) -> User {
     if let Ok(u) = rcv_db::users::get_by_tele_id(conn, tele) {
         let _ = rcv_db::users::delete_account(conn, &u);
@@ -30,8 +87,8 @@ fn ensure_user(conn: &mut MysqlConnection, tele: i64) -> User {
         &[NewUser {
             tele_id: tele,
             username: Some("rcvtest".to_string()),
-            credits: Some(42),
-            subscription_tier: Some(1),
+            credits: 42,
+            subscription_tier: 1,
         }],
     )
     .unwrap();
@@ -40,10 +97,10 @@ fn ensure_user(conn: &mut MysqlConnection, tele: i64) -> User {
 
 #[test]
 fn users_roundtrip_and_cascade_delete() {
-    let mut conn = match test_env() {
+    let (mut conn, _lock) = match test_env() {
         Some(c) => c,
         None => {
-            eprintln!("skipping: no DATABASE_URL");
+            eprintln!("skipping: no RCV_DB_TEST_URL");
             return;
         }
     };
@@ -76,28 +133,30 @@ fn users_roundtrip_and_cascade_delete() {
 
 #[test]
 fn polls_options_voters_rankings_winner() {
-    let mut conn = match test_env() {
+    let (mut conn, _lock) = match test_env() {
         Some(c) => c,
         None => {
-            eprintln!("skipping: no DATABASE_URL");
+            eprintln!("skipping: no RCV_DB_TEST_URL");
             return;
         }
     };
     let creator = ensure_user(&mut conn, TELE_B);
 
-    let now = rcv_db::connection::now();
     let poll = rcv_db::polls::create(
         &mut conn,
         &NewPoll {
             desc: "test poll".to_string(),
-            close_time: None,
-            open_time: now,
+            close_time: ts(),
+            open_time: rcv_db::connection::now(),
             closed: false,
             vote_algorithm: 0,
             open_registration: true,
             auto_refill: false,
             creator_id: creator.id,
             max_voters: 5,
+            num_voters: 0,
+            num_votes: 0,
+            deleted_voters: 0,
         },
     )
     .unwrap();
@@ -112,15 +171,17 @@ fn polls_options_voters_rankings_winner() {
         1
     );
 
-    rcv_db::vote_rows::batch_insert(
+    rcv_db::vote_rows::options_batch_insert(
         &mut conn,
         &[
             NewPollOption {
+                id: None,
                 poll_id: poll.id,
                 option_name: "A".to_string(),
                 option_number: 1,
             },
             NewPollOption {
+                id: None,
                 poll_id: poll.id,
                 option_name: "B".to_string(),
                 option_number: 2,
@@ -131,9 +192,9 @@ fn polls_options_voters_rankings_winner() {
     let opts = rcv_db::vote_rows::options_for_poll(&mut conn, poll.id).unwrap();
     assert_eq!(opts.len(), 2);
 
-    let (pv, created) = rcv_db::vote_rows::get_or_create(&mut conn, poll.id, creator.id).unwrap();
+    let (pv, created) = rcv_db::vote_rows::poll_voter_get_or_create(&mut conn, poll.id, creator.id).unwrap();
     assert!(created);
-    rcv_db::vote_rows::insert_many(
+    rcv_db::vote_rows::insert_rankings(
         &mut conn,
         &[NewVoteRanking {
             poll_voter_id: pv.id,
@@ -145,10 +206,10 @@ fn polls_options_voters_rankings_winner() {
     .unwrap();
     let rankings = rcv_db::vote_rows::rankings_for_poll(&mut conn, poll.id).unwrap();
     assert_eq!(rankings.len(), 1);
-    assert_eq!(rankings[0].1, Some(opts[0].id));
-    assert_eq!(rankings[0].2, None);
+    assert_eq!(rankings[0].option_id, Some(opts[0].id));
+    assert_eq!(rankings[0].special_value, None);
 
-    rcv_db::vote_rows::save_poll_winner(&mut conn, poll.id, opts[0].id).unwrap();
+    rcv_db::vote_rows::save_poll_winner(&mut conn, poll.id, Some(opts[0].id)).unwrap();
     assert_eq!(
         rcv_db::vote_rows::read_poll_winner_id(&mut conn, poll.id).unwrap(),
         Some(opts[0].id)
@@ -161,10 +222,10 @@ fn polls_options_voters_rankings_winner() {
 
 #[test]
 fn contexts_save_state() {
-    let mut conn = match test_env() {
+    let (mut conn, _lock) = match test_env() {
         Some(c) => c,
         None => {
-            eprintln!("skipping: no DATABASE_URL");
+            eprintln!("skipping: no RCV_DB_TEST_URL");
             return;
         }
     };
@@ -189,10 +250,10 @@ fn contexts_save_state() {
 
 #[test]
 fn whitelists_support_payments() {
-    let mut conn = match test_env() {
+    let (mut conn, _lock) = match test_env() {
         Some(c) => c,
         None => {
-            eprintln!("skipping: no DATABASE_URL");
+            eprintln!("skipping: no RCV_DB_TEST_URL");
             return;
         }
     };
@@ -202,7 +263,7 @@ fn whitelists_support_payments() {
         &mut conn,
         &NewPoll {
             desc: "wl".to_string(),
-            close_time: None,
+            close_time: ts(),
             open_time: rcv_db::connection::now(),
             closed: false,
             vote_algorithm: 0,
@@ -210,6 +271,9 @@ fn whitelists_support_payments() {
             auto_refill: false,
             creator_id: u.id,
             max_voters: 3,
+            num_voters: 0,
+            num_votes: 0,
+            deleted_voters: 0,
         },
     )
     .unwrap();
@@ -239,6 +303,7 @@ fn whitelists_support_payments() {
         &NewSupportTicket {
             info: "test ticket".to_string(),
             is_payment_support: true,
+            resolved: false,
         },
     )
     .unwrap();
@@ -249,9 +314,9 @@ fn whitelists_support_payments() {
         &mut conn,
         &NewPayment {
             user_id: u.id,
-            telegram_payment_charge_id: Some("charge_1".to_string()),
+            telegram_payment_charge_id: "charge_1".to_string(),
             amount: 100,
-            invoice_payload: Some("{}".to_string()),
+            invoice_payload: "{}".to_string(),
         },
     )
     .unwrap();
@@ -261,6 +326,7 @@ fn whitelists_support_payments() {
         pay.id,
         &PaymentUpdate {
             telegram_payment_charge_id: Some("charge_2".to_string()),
+            amount: None,
             paid: Some(true),
             processed: Some(true),
             invoice_payload: None,

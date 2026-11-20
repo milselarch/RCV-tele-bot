@@ -1,304 +1,309 @@
+//! PollOptions / PollVoters / VoteRankings / PollWinners table operations.
 
-//! `polloptions`, `pollvoters`, `voterrankings` and `pollwinners`
-//! tables — port of the corresponding classes in
-//! `database/database.py`.
-
-use diesel::mysql::MysqlConnection;
 use diesel::prelude::*;
-
-use crate::models::{NewPollOption, NewPollVoter, NewVoteRanking, PollOption, PollVoter, PollWinner};
-use crate::schema::{
-    polloptions as opt_tbl, pollvoters as pv_tbl, pollwinners as pw_tbl,
-    voterrankings as vr_tbl,
+use crate::connection::atomic;
+use crate::errors::{not_found, DbError};
+use crate::models::{
+    NewPollOption, NewPollVoter, NewVoteRanking, NewPollWinner,
+    PollOption, PollVoter, PollWinner, VoteRanking,
 };
-use crate::Result;
+use crate::schema::polloptions as po;
+use crate::schema::pollvoters as pv;
+use crate::schema::voterankings as vr;
+use crate::schema::pollwinners as pw;
+use crate::schema::polls as p;
 
-// -------------------------------------------------------------- polloptions --
+// --- PollOptions -----------------------------------------------------------
 
-/// `PollOptions.select().where(poll == poll_id)
-/// .order_by(option_number)` (bot.py tally setup).
+/// All options for a poll, in display order (`option_number`).
 pub fn options_for_poll(
     conn: &mut MysqlConnection,
     poll_id: i32,
-) -> Result<Vec<PollOption>> {
-    Ok(opt_tbl::table
-        .filter(opt_tbl::poll_id.eq(poll_id))
-        .order(opt_tbl::option_number.asc())
+) -> Result<Vec<PollOption>, DbError> {
+    Ok(po::table
+        .filter(po::poll_id.eq(poll_id))
+        .order(po::option_number.asc())
         .load::<PollOption>(conn)?)
 }
 
-/// `PollOptions.select().where(option_id == X).first()`
-/// (tele_helpers winning-option lookup).
-pub fn get(conn: &mut MysqlConnection, option_id: i32) -> Result<PollOption> {
-    opt_tbl::table
-        .find(option_id)
-        .first::<PollOption>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
-}
-
-/// `PollOptions.batch_insert(rows)` (helpers/chat_contexts.py).
-pub fn batch_insert(
+/// Batch-insert options for a poll.
+pub fn options_batch_insert(
     conn: &mut MysqlConnection,
-    rows: &[NewPollOption],
-) -> Result<()> {
-    if rows.is_empty() {
-        return Ok(());
+    options: &[NewPollOption],
+) -> Result<usize, DbError> {
+    if options.is_empty() {
+        return Ok(0);
     }
-    let owned: Vec<_> = rows
-        .iter()
-        .map(|r| {
-            (
-                opt_tbl::poll_id.eq(r.poll_id),
-                opt_tbl::option_name.eq(r.option_name.clone()),
-                opt_tbl::option_number.eq(r.option_number),
-            )
-        })
-        .collect();
-    diesel::insert_into(opt_tbl::table)
-        .values(owned)
-        .execute(conn)?;
-    Ok(())
+    Ok(diesel::insert_into(po::table).values(options).execute(conn)?)
 }
 
-// --------------------------------------------------------------- pollvoters --
+/// Fetch one option by id.
+pub fn option_get(
+    conn: &mut MysqlConnection,
+    option_id: i32,
+) -> Result<PollOption, DbError> {
+    not_found(po::table.find(option_id).first::<PollOption>(conn))
+}
 
-/// `PollVoters.build_from_fields(poll_id=..., user_id=...)
-/// .get_or_create()` — voter registration
-/// (poll_service `register_for_poll` + `chat_contexts`).
+// --- PollVoters ------------------------------------------------------------
+
+/// Get-or-create the poll-voter registration for (poll, user).
 ///
-/// Returns `(poll_voter, created)`.
-pub fn get_or_create(
+/// Atomic under concurrency: `INSERT IGNORE` is a no-op on the
+/// `(poll_id, user_id)` unique key, then the row is read back. Returns
+/// `(voter, created)` where `created` is `true` only when this call inserted
+/// the row (mirrors peewee `get_or_create`).
+pub fn poll_voter_get_or_create(
     conn: &mut MysqlConnection,
     poll_id: i32,
     user_id: i64,
-) -> Result<(PollVoter, bool)> {
-    let existing = pv_tbl::table
-        .filter(pv_tbl::poll_id.eq(poll_id))
-        .filter(pv_tbl::user_id.eq(Some(user_id)))
-        .first::<PollVoter>(conn);
-    match existing {
-        Ok(row) => Ok((row, false)),
-        Err(diesel::result::Error::NotFound) => {
-            diesel::insert_into(pv_tbl::table)
-                .values((
-                    pv_tbl::poll_id.eq(poll_id),
-                    pv_tbl::user_id.eq::<Option<i64>>(Some(user_id)),
-                    pv_tbl::voted.eq(false),
-                ))
-                .execute(conn)?;
-            let row = pv_tbl::table
-                .filter(pv_tbl::poll_id.eq(poll_id))
-                .filter(pv_tbl::user_id.eq(Some(user_id)))
-                .first::<PollVoter>(conn)?;
-            Ok((row, true))
-        }
-        Err(e) => Err(e.into()),
-    }
+) -> Result<(PollVoter, bool), DbError> {
+    let inserted = diesel::insert_or_ignore_into(pv::table)
+        .values(NewPollVoter { poll_id, user_id: Some(user_id) })
+        .execute(conn)? as i64;
+    let voter = not_found(
+        pv::table
+            .filter(pv::poll_id.eq(poll_id).and(pv::user_id.eq(user_id)))
+            .first::<PollVoter>(conn)
+    )?;
+    Ok((voter, inserted > 0))
 }
 
-/// `PollVoters.rows.batch_insert(rows)` (helpers/chat_contexts.py poll
-/// creation flow).
-pub fn voters_batch_insert(conn: &mut MysqlConnection, rows: &[NewPollVoter]) -> Result<()> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let owned: Vec<_> = rows
-        .iter()
-        .map(|r| {
-            (
-                pv_tbl::poll_id.eq(r.poll_id),
-                pv_tbl::user_id.eq(r.user_id),
-                pv_tbl::voted.eq(false),
-            )
-        })
-        .collect();
-    diesel::insert_into(pv_tbl::table)
-        .values(owned)
-        .execute(conn)?;
-    Ok(())
+/// Fetch the poll-voter registration for (poll, user) if it exists.
+pub fn poll_voter_get(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    user_id: i64,
+) -> Result<Option<PollVoter>, DbError> {
+    Ok(
+        pv::table
+            .filter(pv::poll_id.eq(poll_id).and(pv::user_id.eq(user_id)))
+            .first::<PollVoter>(conn)
+            .optional()?,
+    )
 }
 
-/// `PollVoters.rows.select().where(poll == poll_id)`
+/// All registered voters for a poll.
 pub fn voters_for_poll(
     conn: &mut MysqlConnection,
     poll_id: i32,
-) -> Result<Vec<PollVoter>> {
-    Ok(pv_tbl::table
-        .filter(pv_tbl::poll_id.eq(poll_id))
+) -> Result<Vec<PollVoter>, DbError> {
+    Ok(pv::table
+        .filter(pv::poll_id.eq(poll_id))
+        .order(pv::id.asc())
         .load::<PollVoter>(conn)?)
 }
 
-/// `PollVoters.build_from_fields(user_id=..., poll_id=..., voted=True)
-/// .safe_get()` (`check_has_voted`)
-pub fn has_voted(conn: &mut MysqlConnection, poll_id: i32, user_id: i64) -> bool {
-    pv_tbl::table
-        .filter(pv_tbl::poll_id.eq(poll_id))
-        .filter(pv_tbl::user_id.eq(Some(user_id)))
-        .filter(pv_tbl::voted.eq(true))
-        .first::<PollVoter>(conn)
-        .is_ok()
-}
-
-/// `PollVoters.update(voted=True).where(id == poll_voter_id)`
-pub fn mark_voted(conn: &mut MysqlConnection, poll_voter_id: i32) -> Result<()> {
-    diesel::update(pv_tbl::table.find(poll_voter_id))
-        .set(pv_tbl::voted.eq(true))
+/// Mark a voter as having cast a vote.
+pub fn mark_voted(
+    conn: &mut MysqlConnection,
+    poll_voter_id: i32,
+) -> Result<(), DbError> {
+    diesel::update(pv::table.find(poll_voter_id))
+        .set(pv::voted.eq(true))
         .execute(conn)?;
     Ok(())
 }
 
-/// `PollVoters.get_or_none(poll_id & user_id)`
-pub fn get_poll_voter(
+/// Batch-register voters for a poll (duplicate `(poll_id, user_id)` keys
+/// surface as an integrity error, matching the Python `insert_many`).
+pub fn voters_batch_insert(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    user_ids: &[i64],
+) -> Result<usize, DbError> {
+    if user_ids.is_empty() {
+        return Ok(0);
+    }
+    let rows: Vec<NewPollVoter> =
+        user_ids.iter().map(|&uid| NewPollVoter { poll_id, user_id: Some(uid) }).collect();
+    Ok(diesel::insert_into(pv::table).values(rows).execute(conn)?)
+}
+
+// --- VoteRankings ----------------------------------------------------------
+
+/// True if the (poll, user) registration already has `voted = true`.
+/// Errors propagate (a DB failure is not the same as "no vote").
+pub fn has_voted(
     conn: &mut MysqlConnection,
     poll_id: i32,
     user_id: i64,
-) -> Result<Option<PollVoter>> {
-    Ok(pv_tbl::table
-        .filter(pv_tbl::poll_id.eq(poll_id))
-        .filter(pv_tbl::user_id.eq(Some(user_id)))
-        .first::<PollVoter>(conn)
-        .optional()?)
+) -> Result<bool, DbError> {
+    let n = pv::table
+        .filter(
+            pv::poll_id.eq(poll_id)
+                .and(pv::user_id.eq(user_id))
+                .and(pv::voted.eq(true)),
+        )
+        .count()
+        .get_result::<i64>(conn)?;
+    Ok(n > 0)
 }
 
-// ------------------------------------------------------------- voterrankings --
-
-/// `VoteRankings.insert_many(vote_rankings)` (poll_service vote flow).
-pub fn insert_many(
+/// Insert a full ranking set for one voter, validating the
+/// exactly-one-of invariant per row.
+pub fn insert_rankings(
     conn: &mut MysqlConnection,
     rows: &[NewVoteRanking],
-) -> Result<()> {
-    validate(rows)?;
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let owned: Vec<_> = rows
-        .iter()
-        .map(|r| {
-            (
-                vr_tbl::poll_voter_id.eq(r.poll_voter_id),
-                vr_tbl::option_id.eq(r.option_id),
-                vr_tbl::special_value.eq(r.special_value),
-                vr_tbl::ranking.eq(r.ranking),
-            )
-        })
-        .collect();
-    diesel::insert_into(vr_tbl::table)
-        .values(owned)
-        .execute(conn)?;
-    Ok(())
-}
-
-/// Schema-level invariant: each row must have exactly one of
-/// `option_id` / `special_value (< 0)` (peewee CHECK + code asserts).
-fn validate(rows: &[NewVoteRanking]) -> Result<()> {
+) -> Result<usize, DbError> {
     for r in rows {
-        let has_option = r.option_id.is_some();
-        let has_special = r.special_value.map(|v| v < 0).unwrap_or(false);
-        if has_option == has_special {
-            return Err(crate::errors::DbError::Integrity(
-                "vote ranking must have exactly one of option_id / special_value(<0)"
-                    .to_string(),
+        let has_opt = r.option_id.is_some();
+        let has_spec = r.special_value.map(|s| s < 0).unwrap_or(false);
+        if has_opt == has_spec {
+            return Err(DbError::Internal(
+                "vote ranking must set exactly one of option_id / special_value(<0)"
+                    .into(),
             ));
         }
     }
-    Ok(())
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    Ok(diesel::insert_into(vr::table).values(rows).execute(conn)?)
 }
 
-/// `VoteRankings.select().join(PollVoters, ...).where(poll_id = X)
-/// .order_by(option, ranking)` (bot.py tally vote-read path).
-pub fn rankings_for_poll(
-    conn: &mut MysqlConnection,
-    poll_id: i32,
-) -> Result<Vec<(i32, Option<i32>, Option<i32>, i32)>> {
-    Ok(vr_tbl::table
-        .inner_join(pv_tbl::table.on(pv_tbl::id.eq(vr_tbl::poll_voter_id)))
-        .filter(pv_tbl::poll_id.eq(poll_id))
-        .select((
-            vr_tbl::poll_voter_id,
-            vr_tbl::option_id,
-            vr_tbl::special_value,
-            vr_tbl::ranking,
-        ))
-        .order((vr_tbl::option_id.asc(), vr_tbl::ranking.asc()))
-        .load::<(i32, Option<i32>, Option<i32>, i32)>(conn)?)
-}
-
-/// `VoteRankings.delete().where(poll_voter == poll_voter_id)` —
-/// "clear the user's previous vote" (poll_service).
-/// Returns the number of rows deleted
-/// (`is_first_vote = num_rows_deleted == 0` in the python code).
-pub fn clear_for_poll_voter(
+/// Delete all rankings for a voter. Returns the number of rows deleted —
+/// `0` signals a first-time vote (the caller then marks the voter and bumps
+/// the poll's vote counter).
+pub fn clear_rankings_for_poll_voter(
     conn: &mut MysqlConnection,
     poll_voter_id: i32,
-) -> Result<usize> {
+) -> Result<usize, DbError> {
     Ok(diesel::delete(
-        vr_tbl::table.filter(vr_tbl::poll_voter_id.eq(poll_voter_id)),
+        vr::table.filter(vr::poll_voter_id.eq(poll_voter_id)),
     )
     .execute(conn)?)
 }
 
-// -------------------------------------------------------------- pollwinners --
-
-/// `PollWinners.read_poll_winner_id(poll_id)` — `Ok(None)` when no
-/// winner row exists yet (computing on demand in the python code),
-/// `Ok(Some(id))` when stored, `Err(NotFound)` when the poll itself
-/// does not exist.
-pub fn read_poll_winner_id(
+/// All rankings for a poll, ordered `(poll_voter_id, ranking)` so a
+/// sequential consumer (the RCV tally) sees each voter's preference list
+/// contiguous — required by `PyVotesCounter`'s per-voter flush protocol.
+pub fn rankings_for_poll(
     conn: &mut MysqlConnection,
     poll_id: i32,
-) -> Result<Option<i32>> {
-    use crate::schema::polls as poll_tbl;
-
-    let count: i64 = poll_tbl::table
-        .filter(poll_tbl::id.eq(poll_id))
-        .count()
-        .first::<i64>(conn)?;
-    if count == 0 {
-        return Err(crate::errors::DbError::NotFound);
-    }
-
-    let row = pw_tbl::table
-        .filter(pw_tbl::poll_id.eq(poll_id))
-        .first::<PollWinner>(conn);
-    match row {
-        Ok(w) => Ok(w.option_id),
-        Err(_) => Ok(None),
-    }
+) -> Result<Vec<VoteRanking>, DbError> {
+    Ok(vr::table
+        .inner_join(pv::table)
+        .filter(pv::poll_id.eq(poll_id))
+        .order((pv::id.asc(), vr::ranking.asc()))
+        .select((
+            vr::id,
+            vr::poll_voter_id,
+            vr::option_id,
+            vr::special_value,
+            vr::ranking,
+        ))
+        .load::<VoteRanking>(conn)?)
 }
 
-/// `PollWinners.build_from_fields(poll_id=..., option_id=...)
-/// .get_or_create()` (rcv_tally winner storage).
+/// Atomic vote cast: replace a voter's rankings, and on a first-time vote
+/// mark the voter voted and bump the poll's vote counter. Mirrors
+/// `register_vote` (the single transaction in Python).
+///
+/// Returns `true` if this was the voter's first cast (no prior rankings).
+pub fn cast_vote(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    poll_voter_id: i32,
+    new_rankings: &[NewVoteRanking],
+) -> Result<bool, DbError> {
+    atomic(conn, |tx| {
+        let deleted = diesel::delete(
+            vr::table.filter(vr::poll_voter_id.eq(poll_voter_id)),
+        )
+        .execute(tx)?;
+        if !new_rankings.is_empty() {
+            diesel::insert_into(vr::table).values(new_rankings).execute(tx)?;
+        }
+        if deleted == 0 {
+            mark_voted(tx, poll_voter_id)?;
+            diesel::update(p::table.find(poll_id))
+                .set(p::num_votes.eq(p::num_votes + 1))
+                .execute(tx)?;
+        }
+        Ok(deleted == 0)
+    })
+}
+
+
+// --- PollWinners -----------------------------------------------------------
+
+/// Record (or overwrite) the poll's winner.
+///
+/// `option_id` may be `None` for a tie / no-winner result. Mirrors Python
+/// `get_or_create` keyed on `poll_id` alone: an existing winner row is
+/// updated in place rather than duplicated.
+///
+/// Note: this uses a SELECT-then-INSERT/UPDATE pattern (same as the Python
+/// original). The `pollwinners` table has no unique constraint on `poll_id`,
+/// so concurrent unsynchronized calls could create duplicate rows. In
+/// practice the caller holds a Redis lock before calling this function
+/// (see `get_poll_winner` in the Python layer), making this a non-issue.
 pub fn save_poll_winner(
     conn: &mut MysqlConnection,
     poll_id: i32,
-    option_id: i32,
-) -> Result<PollWinner> {
-    let existing = pw_tbl::table
-        .filter(pw_tbl::poll_id.eq(poll_id))
-        .filter(pw_tbl::option_id.eq(Some(option_id)))
-        .first::<PollWinner>(conn);
+    option_id: Option<i32>,
+) -> Result<PollWinner, DbError> {
+    let existing: Option<PollWinner> = pw::table
+        .filter(pw::poll_id.eq(poll_id))
+        .first::<PollWinner>(conn)
+        .optional()?;
+
     match existing {
-        Ok(row) => Ok(row),
-        Err(_) => {
-            diesel::insert_into(pw_tbl::table)
-                .values((
-                    pw_tbl::poll_id.eq(poll_id),
-                    pw_tbl::option_id.eq::<Option<i32>>(Some(option_id)),
-                ))
+        Some(row) => {
+            diesel::update(pw::table.find(row.id))
+                .set(pw::option_id.eq(option_id))
                 .execute(conn)?;
-            pw_tbl::table
-                .filter(pw_tbl::poll_id.eq(poll_id))
-                .filter(pw_tbl::option_id.eq(Some(option_id)))
-                .first::<PollWinner>(conn)
-                .or_else(|e| Err(crate::errors::DbError::from(e)))
+            Ok(PollWinner { id: row.id, poll_id, option_id })
+        }
+        None => {
+            diesel::insert_into(pw::table)
+                .values(NewPollWinner { poll_id, option_id })
+                .execute(conn)?;
+            let id = i32::try_from(crate::sql::last_insert_id(conn)?)
+                .map_err(|e| DbError::Internal(e.to_string()))?;
+            Ok(PollWinner { id, poll_id, option_id })
         }
     }
 }
 
-/// `PollWinners.delete().where(poll == poll_id)` (bot.py closing a
-/// poll clears the stored winner).
-pub fn delete_for_poll(conn: &mut MysqlConnection, poll_id: i32) -> Result<()> {
-    diesel::delete(pw_tbl::table.filter(pw_tbl::poll_id.eq(poll_id)))
-        .execute(conn)?;
-    Ok(())
+/// Read the recorded winner option id for a poll, or `None` if the poll has
+/// no winner row yet (tie / uncomputed). A DB error is surfaced, not
+/// conflated with "no winner".
+pub fn read_poll_winner_id(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+) -> Result<Option<i32>, DbError> {
+    // Verify the poll exists first (NotFound if not).
+    not_found(
+        crate::schema::polls::table.find(poll_id).first::<crate::models::Poll>(conn)
+    )?;
+    // `first::<Option<i32>>` gives:
+    //   no row     -> Err(NotFound)
+    //   row+NULL   -> Ok(None)
+    //   row+Some(5)-> Ok(Some(5))
+    // We want: no row -> None, row+NULL -> None, row+5 -> Some(5)
+    // so: map NotFound to None, then flatten Option<Option<i32>>.
+    // `.first::<Option<i32>>` gives: no row -> Err(NotFound);
+    // row+NULL -> Ok(None); row+5 -> Ok(Some(5)).
+    // `not_found` maps NotFound -> Err(DbError::NotFound) ... but we want
+    // "no winner row" to be Ok(None), NOT an error. So handle NotFound -> None.
+    let r = match pw::table
+        .filter(pw::poll_id.eq(poll_id))
+        .select(pw::option_id)
+        .first::<Option<i32>>(conn)
+    {
+        Ok(v) => v,
+        Err(diesel::result::Error::NotFound) => None,
+        Err(other) => return Err(other.into()),
+    };
+    Ok(r)
+}
+
+/// Delete the winner row for a poll (e.g. when re-opening a poll).
+pub fn delete_winner_for_poll(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+) -> Result<usize, DbError> {
+    Ok(diesel::delete(pw::table.filter(pw::poll_id.eq(poll_id))).execute(conn)?)
 }

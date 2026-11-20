@@ -26,12 +26,13 @@ pub fn callback_get(
     chat_id: i64,
     context_type: ChatContextType,
 ) -> Result<CallbackContextStateRow> {
+    crate::errors::not_found(
     cb_tbl::table
         .filter(cb_tbl::user_id.eq(user_id))
         .filter(cb_tbl::chat_id.eq(chat_id))
         .filter(cb_tbl::context_type.eq(context_type.as_db_str()))
         .first::<CallbackContextStateRow>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
+    )
 }
 
 /// `SerializableChatContext.save_state`:
@@ -106,7 +107,8 @@ pub fn callback_delete_context(
                 diesel::delete(cb_tbl::table.find(row.id)).execute(tx)?;
                 Ok(true)
             }
-            Err(_) => Ok(false),
+            Err(e) if e.is_not_found() => Ok(false),
+            Err(e) => Err(e),
         }
     })
 }
@@ -121,12 +123,13 @@ pub fn message_get(
     message_id: i64,
     context_type: MessageContextType,
 ) -> Result<MessageContextStateRow> {
+    crate::errors::not_found(
     msg_tbl::table
         .filter(msg_tbl::user_id.eq(user_id))
         .filter(msg_tbl::message_id.eq(message_id))
         .filter(msg_tbl::context_type.eq(context_type.as_db_str()))
         .first::<MessageContextStateRow>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
+    )
 }
 
 /// `SerializableMessageContext.save_state` — get_or_create the
@@ -186,7 +189,8 @@ pub fn message_delete_context(
                 diesel::delete(msg_tbl::table.find(row.id)).execute(tx)?;
                 Ok(true)
             }
-            Err(_) => Ok(false),
+            Err(e) if e.is_not_found() => Ok(false),
+            Err(e) => Err(e),
         }
     })
 }
@@ -201,7 +205,7 @@ pub fn prune_expired_callback_contexts(conn: &mut MysqlConnection) -> Result<()>
         .checked_sub_signed(DELETE_CONTEXTS_BACKLOG)
         .expect("cutoff within datetime range");
     diesel::delete(
-        cb_tbl::table.filter(cb_tbl::last_updated_at.le(cutoff)),
+        cb_tbl::table.filter(cb_tbl::last_updated_at.lt(cutoff)),
     )
     .execute(conn)?;
     Ok(())
@@ -214,7 +218,7 @@ pub fn prune_expired_message_contexts(conn: &mut MysqlConnection) -> Result<()> 
         .checked_sub_signed(DELETE_CONTEXTS_BACKLOG)
         .expect("cutoff within datetime range");
     diesel::delete(
-        msg_tbl::table.filter(msg_tbl::last_updated_at.le(cutoff)),
+        msg_tbl::table.filter(msg_tbl::last_updated_at.lt(cutoff)),
     )
     .execute(conn)?;
     Ok(())

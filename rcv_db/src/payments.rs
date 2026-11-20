@@ -16,11 +16,8 @@ use chrono::NaiveDateTime;
 /// amount=..., invoice_payload=...).create()` — used in the payment
 /// flow (payment_handlers) before the charge has settled.
 pub fn create(conn: &mut MysqlConnection, new: &NewPayment) -> Result<Payment> {
-    let charge_id = new
-        .telegram_payment_charge_id
-        .clone()
-        .unwrap_or_default();
-    let payload = new.invoice_payload.clone().unwrap_or_default();
+    let charge_id = new.telegram_payment_charge_id.clone();
+    let payload = new.invoice_payload.clone();
     diesel::insert_into(pay_tbl::table)
         .values((
             pay_tbl::user_id.eq(new.user_id),
@@ -38,7 +35,7 @@ pub fn create(conn: &mut MysqlConnection, new: &NewPayment) -> Result<Payment> {
         .execute(conn)?;
 
     let id = i32::try_from(last_insert_id(conn)?)
-        .map_err(|_| crate::errors::DbError::NotFound)?;
+        .map_err(|_| crate::errors::DbError::Internal("id too large for i32".to_string()))?;
     Ok(Payment {
         id: id,
         user_id: new.user_id,
@@ -55,10 +52,11 @@ pub fn create(conn: &mut MysqlConnection, new: &NewPayment) -> Result<Payment> {
 
 /// `Payments.build_from_fields(payment_id=...).safe_get()`
 pub fn get(conn: &mut MysqlConnection, payment_id: i32) -> Result<Payment> {
+    crate::errors::not_found(
     pay_tbl::table
         .find(payment_id)
         .first::<Payment>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
+    )
 }
 
 /// `Payments.build_from_fields(payment_id=...).update(...)` (mark
@@ -68,31 +66,49 @@ pub fn update(
     payment_id: i32,
     update: &PaymentUpdate,
 ) -> Result<()> {
-    let cur = get(conn, payment_id)?;
-    let (charge_id, paid, processed, payload, refunded_at, refund_amount) = (
-        update
-            .telegram_payment_charge_id
-            .clone()
-            .unwrap_or(cur.telegram_payment_charge_id.clone()),
-        update.paid.unwrap_or(cur.paid),
-        update.processed.unwrap_or(cur.processed),
-        update
-            .invoice_payload
-            .clone()
-            .unwrap_or(cur.invoice_payload.clone()),
-        update.refunded_at.clone().unwrap_or(cur.refunded_at),
-        update.refund_amount.unwrap_or(cur.refund_amount),
-    );
-    diesel::update(pay_tbl::table.find(payment_id))
-        .set((
-            pay_tbl::telegram_payment_charge_id.eq(charge_id),
-            pay_tbl::paid.eq(paid),
-            pay_tbl::processed.eq(processed),
-            pay_tbl::invoice_payload.eq(payload),
-            pay_tbl::refunded_at.eq(refunded_at),
-            pay_tbl::refund_amount.eq(refund_amount),
-        ))
-        .execute(conn)?;
+    // Atomic per-field: each present column gets its own single-statement
+    // UPDATE (no read-merge-write, no lost updates).
+    // `refunded_at = Some(None)` sets it to NULL.
+    let table = pay_tbl::table.find(payment_id);
+    if let Some(v) = &update.telegram_payment_charge_id {
+        diesel::update(table)
+            .set(pay_tbl::telegram_payment_charge_id.eq(v.clone()))
+            .execute(conn)?;
+    }
+    if let Some(v) = update.paid {
+        diesel::update(table).set(pay_tbl::paid.eq(v)).execute(conn)?;
+    }
+    if let Some(v) = update.processed {
+        diesel::update(table)
+            .set(pay_tbl::processed.eq(v))
+            .execute(conn)?;
+    }
+    if let Some(v) = update.amount {
+        diesel::update(table)
+            .set(pay_tbl::amount.eq(v))
+            .execute(conn)?;
+    }
+    if let Some(v) = &update.invoice_payload {
+        diesel::update(table)
+            .set(pay_tbl::invoice_payload.eq(v.clone()))
+            .execute(conn)?;
+    }
+    if let Some(v) = &update.refunded_at {
+        if v.is_some() {
+            diesel::update(table)
+                .set(pay_tbl::refunded_at.eq(v.as_ref().unwrap().clone()))
+                .execute(conn)?;
+        } else {
+            diesel::update(table)
+                .set(pay_tbl::refunded_at.eq(Option::<NaiveDateTime>::None))
+                .execute(conn)?;
+        }
+    }
+    if let Some(v) = update.refund_amount {
+        diesel::update(table)
+            .set(pay_tbl::refund_amount.eq(v))
+            .execute(conn)?;
+    }
     Ok(())
 }
 
@@ -105,7 +121,7 @@ pub fn prune_expired(conn: &mut MysqlConnection) -> Result<()> {
         .expect("cutoff within datetime range");
     diesel::delete(
         pay_tbl::table
-            .filter(pay_tbl::created_at.le(cutoff))
+            .filter(pay_tbl::created_at.lt(cutoff))
             .filter(pay_tbl::paid.eq(false)),
     )
     .execute(conn)?;
@@ -150,10 +166,11 @@ pub fn create_support_ticket(
 
 /// `SupportTickets.get(ticket_id)`
 pub fn get_support_ticket(conn: &mut MysqlConnection, id: i64) -> Result<SupportTicket> {
+    crate::errors::not_found(
     st_tbl::table
         .find(id)
         .first::<SupportTicket>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
+    )
 }
 
 /// `SupportTickets.select().where(resolved == resolved)`

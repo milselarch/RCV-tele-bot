@@ -23,28 +23,22 @@ pub fn get_or_create(
     poll_id: i32,
     chat_id: i64,
 ) -> Result<(ChatWhitelist, bool)> {
-    let existing = cw_tbl::table
+    // Atomic upsert keyed on the unique (poll_id, chat_id). INSERT with
+    // ON DUPLICATE KEY UPDATE (no-op) makes concurrent calls safe.
+    let n = diesel::insert_into(cw_tbl::table)
+        .values((
+            cw_tbl::poll_id.eq(poll_id),
+            cw_tbl::chat_id.eq(chat_id),
+            cw_tbl::broadcasted.eq(false),
+        ))
+        .on_conflict(diesel::dsl::DuplicatedKeys)
+        .do_nothing()
+        .execute(conn)?;
+    let row = cw_tbl::table
         .filter(cw_tbl::poll_id.eq(poll_id))
         .filter(cw_tbl::chat_id.eq(chat_id))
-        .first::<ChatWhitelist>(conn);
-    match existing {
-        Ok(row) => Ok((row, false)),
-        Err(diesel::result::Error::NotFound) => {
-            diesel::insert_into(cw_tbl::table)
-                .values((
-                    cw_tbl::poll_id.eq(poll_id),
-                    cw_tbl::chat_id.eq(chat_id),
-                    cw_tbl::broadcasted.eq(false),
-                ))
-                .execute(conn)?;
-            let row = cw_tbl::table
-                .filter(cw_tbl::poll_id.eq(poll_id))
-                .filter(cw_tbl::chat_id.eq(chat_id))
-                .first::<ChatWhitelist>(conn)?;
-            Ok((row, true))
-        }
-        Err(e) => Err(e.into()),
-    }
+        .first::<ChatWhitelist>(conn)?;
+    Ok((row, n == 1))
 }
 
 /// `ChatWhitelist.is_whitelisted(poll_id, chat_id)`
@@ -64,11 +58,12 @@ pub fn is_whitelisted(
 /// `ChatWhitelist.get((poll == poll_id) & (chat_id == ...))`
 /// (tele_helpers broadcast path).
 pub fn get(conn: &mut MysqlConnection, poll_id: i32, chat_id: i64) -> Result<ChatWhitelist> {
+    crate::errors::not_found(
     cw_tbl::table
         .filter(cw_tbl::poll_id.eq(poll_id))
         .filter(cw_tbl::chat_id.eq(chat_id))
         .first::<ChatWhitelist>(conn)
-        .or_else(|_| Err(crate::errors::DbError::NotFound))
+    )
 }
 
 /// `ChatWhitelist.rows.batch_insert(rows).execute()`
@@ -140,5 +135,26 @@ pub fn rows_for_poll(conn: &mut MysqlConnection, poll_id: i32) -> Result<Vec<Use
             .filter(uw_tbl::poll_id.eq(poll_id))
             .order(uw_tbl::id.asc())
             .load::<UsernameWhitelist>(conn)?,
+    )
+}
+/// `UsernameWhitelist.get(poll_id=..., username=...)`
+/// (poll_service registration: resolve a whitelisted username to its row).
+pub fn username_get(conn: &mut MysqlConnection, poll_id: i32, username: &str) -> Result<UsernameWhitelist> {
+    crate::errors::not_found(
+        uw_tbl::table
+            .filter(uw_tbl::poll_id.eq(poll_id))
+            .filter(uw_tbl::username.eq(username))
+            .first::<UsernameWhitelist>(conn)
+    )
+}
+
+/// `UsernameWhitelist.update(user=user_id).where(id=...)`
+/// (poll_service: link a whitelisted username to a registered user).
+pub fn set_user_id(conn: &mut MysqlConnection, entry_id: i32, user_id: i64) -> Result<UsernameWhitelist> {
+    diesel::update(uw_tbl::table.find(entry_id))
+        .set(uw_tbl::user_id.eq(Some(user_id)))
+        .execute(conn)?;
+    crate::errors::not_found(
+        uw_tbl::table.find(entry_id).first::<UsernameWhitelist>(conn)
     )
 }

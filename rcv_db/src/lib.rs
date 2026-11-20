@@ -46,7 +46,7 @@ pub mod vote_rows;
 pub mod whitelists;
 
 pub mod prelude {
-    pub use crate::connection::{atomic, connect, connect_url, create_tables, now};
+    pub use crate::connection::{atomic, connect, connect_url, now};
     pub use crate::contexts as context_state;
     pub use crate::errors::DbError;
     pub use crate::models::*;

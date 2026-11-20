@@ -2,17 +2,13 @@
 name = "rcv_db"
 version = "0.1.0"
 edition = "2021"
-description = "Rust/diesel port of the rcv_bot peewee database layer (MariaDB)"
 license = "MPL-2.0"
-
-[lib]
-crate-type = ["rlib"]
+description = "MariaDB persistence layer for the RCV bot (Rust port of the Python database/ layer)"
 
 [dependencies]
-diesel = { version = "2.3.14", features = ["mysql", "chrono"] }
-diesel_migrations = { version = "2.3" }
+diesel = { version = "2.3", features = ["mysql", "chrono"] }
 chrono = { version = "0.4", features = ["clock"] }
 thiserror = "2"
+percent-encoding = "2.3"
 
 [dev-dependencies]
-env_logger = "0.11"
