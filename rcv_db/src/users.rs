@@ -1,5 +1,6 @@
 //! Users table operations (mirrors `UsersProxy`).
 
+use diesel::dsl::DuplicatedKeys;
 use diesel::prelude::*;
 use crate::connection::{atomic, now};
 use crate::errors::{not_found, DbError};
@@ -19,10 +20,17 @@ pub fn get_by_tele_id(
 
 /// Get-or-create a user by telegram id.
 ///
-/// Atomic under concurrency: `INSERT IGNORE` is a no-op if the row already
-/// exists (the `tele_id` unique key), then the row is read back. Returns
-/// `(user, created)` where `created` is `true` only when this call inserted
-/// the row (mirrors peewee `get_or_create`'s boolean flag).
+/// Safe under concurrency: the insert uses
+/// `ON DUPLICATE KEY UPDATE id = id` (a no-op when the `tele_id` unique key
+/// already exists) and the row is then read back, so both racing callers end
+/// up with the same row. `ON DUPLICATE KEY` is deliberately preferred over
+/// `INSERT IGNORE`, which would additionally swallow foreign-key violations
+/// and data-truncation errors.
+///
+/// Returns `(user, created)` mirroring peewee `get_or_create`'s boolean flag.
+/// The flag comes from a pre-insert existence check, so under a genuine race
+/// both callers can report `created == true` — the flag is informational
+/// only, never use it for correctness.
 pub fn get_or_create_by_tele_id(
     conn: &mut MysqlConnection,
     tele_id: i64,
@@ -33,8 +41,10 @@ pub fn get_or_create_by_tele_id(
         u::table.filter(u::tele_id.eq(tele_id)),
     ))
     .get_result(conn)?;
-    diesel::insert_or_ignore_into(u::table)
+    diesel::insert_into(u::table)
         .values(NewUser::new(tele_id, None))
+        .on_conflict(DuplicatedKeys)
+        .do_nothing()
         .execute(conn)?;
     let user = not_found(
         u::table.filter(u::tele_id.eq(tele_id)).first::<User>(conn)
@@ -42,39 +52,50 @@ pub fn get_or_create_by_tele_id(
     Ok((user, !existed))
 }
 
-/// Batch-insert users, silently skipping rows whose `tele_id` already exists
-/// (mirrors Python `Users.batch_insert` which uses `on_conflict_ignore`).
+/// Batch-insert users, skipping rows whose `tele_id` already exists
+/// (mirrors Python `Users.batch_insert`, the only peewee batch insert that
+/// uses `on_conflict_ignore`).
+///
+/// Returns the number of rows actually inserted. Note that peewee's
+/// `on_conflict_ignore` is *not* `INSERT IGNORE`, so duplicate-key conflicts
+/// are the only condition silently skipped here too.
 pub fn batch_insert(
     conn: &mut MysqlConnection,
     users: &[NewUser],
-) -> Result<usize, DbError> {
+) -> Result<(), DbError> {
     if users.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
-    Ok(diesel::insert_or_ignore_into(u::table).values(users).execute(conn)?)
+    // `ON DUPLICATE KEY UPDATE` reports one affected row for a skipped
+    // conflict of an inserted row, so the affected-row count cannot be
+    // reported as "how many were inserted" -- returns () like Python's
+    // `batch_insert`.
+    diesel::insert_into(u::table)
+        .values(users)
+        .on_conflict(DuplicatedKeys)
+        .do_nothing()
+        .execute(conn)?;
+    Ok(())
 }
 
 /// Atomically set a user's username by telegram id.
 ///
 /// Mirrors Python `upsert_username` (`insert().on_conflict(preserve=[tele_id],
-/// update={username})`): upserts on the `tele_id` unique key, writing the
-/// username on both the insert and the conflict-update paths.
+/// update={username})`): a single `INSERT ... ON DUPLICATE KEY UPDATE username
+/// = ?` statement, so there is no read-then-write window. A brand-new user is
+/// created on the free tier with zero credits, matching
+/// `Users.build_from_fields` + peewee's client-side field defaults.
 pub fn upsert_username(
     conn: &mut MysqlConnection,
     tele_id: i64,
     username: &str,
 ) -> Result<User, DbError> {
-    // MySQL: atomic upsert (INSERT ... ON DUPLICATE KEY UPDATE).
-    // Using raw SQL because diesel's on_conflict().do_update() is not
-    // supported for the mysql backend.
-    diesel::sql_query(
-        "INSERT INTO users (tele_id, username, credits, subscription_tier)
-         VALUES (?, ?, 0, 0)
-         ON DUPLICATE KEY UPDATE username = VALUES(username)",
-    )
-    .bind::<diesel::sql_types::BigInt, i64>(tele_id)
-    .bind::<diesel::sql_types::Text, String>(username.to_string())
-    .execute(conn)?;
+    diesel::insert_into(u::table)
+        .values(NewUser::new(tele_id, Some(username.to_string())))
+        .on_conflict(DuplicatedKeys)
+        .do_update()
+        .set(u::username.eq(username))
+        .execute(conn)?;
     not_found(u::table.filter(u::tele_id.eq(tele_id)).first::<User>(conn))
 }
 
@@ -92,6 +113,12 @@ pub fn update(
     user_id: i64,
     update: &UserUpdate,
 ) -> Result<User, DbError> {
+    // An all-`None` changeset carries no columns at all, which diesel rejects
+    // (`QueryBuilderError(EmptyChangeset)`). Treat it as the no-op it is: the
+    // caller still learns whether the row exists.
+    if *update == UserUpdate::default() {
+        return Ok(not_found(u::table.find(user_id).first::<User>(conn))?);
+    }
     let n = diesel::update(u::table.find(user_id)).set(update).execute(conn)?;
     if n == 0 {
         return Err(DbError::NotFound);

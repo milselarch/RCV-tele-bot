@@ -110,9 +110,43 @@ pub struct NewPoll {
     pub auto_refill: bool,
     pub creator_id: i64,
     pub max_voters: i32,
-    pub num_voters: i32,
-    pub num_votes: i32,
-    pub deleted_voters: i32,
+    // The three counter columns are deliberately NOT caller-settable: they are
+    // `INT NOT NULL` with no DB default, so a manually-built `NewPoll` that
+    // forgot one would fail under `STRICT_TRANS_TABLES`. `new()` always zeroes
+    // them, matching peewee's client-side defaults.
+    pub(crate) num_voters: i32,
+    pub(crate) num_votes: i32,
+    pub(crate) deleted_voters: i32,
+}
+
+impl NewPoll {
+    /// A brand-new open poll with the production defaults:
+    /// `closed = false`, `vote_algorithm = 0`, `open_registration = false`,
+    /// `auto_refill = false`, `max_voters = 10`, and all three counters at 0.
+    ///
+    /// The configuration fields are public, so a caller that needs a different
+    /// starting state can overwrite them before inserting.
+    pub fn new(
+        desc: impl Into<String>,
+        creator_id: i64,
+        open_time: chrono::NaiveDateTime,
+        close_time: chrono::NaiveDateTime,
+    ) -> Self {
+        Self {
+            desc: desc.into(),
+            close_time,
+            open_time,
+            closed: false,
+            vote_algorithm: 0,
+            open_registration: false,
+            auto_refill: false,
+            creator_id,
+            max_voters: 10,
+            num_voters: 0,
+            num_votes: 0,
+            deleted_voters: 0,
+        }
+    }
 }
 
 /// Atomic partial update. `None` = leave unchanged. `close_time` is `NOT NULL`
@@ -137,9 +171,14 @@ pub struct PollUpdate {
 pub struct PollMetadata {
     pub id: i32,
     pub question: String,
+    /// Raw `polls.num_voters` (includes soft-deleted voters).
     pub num_voters: i32,
+    /// Raw `polls.deleted_voters`.
     pub num_deleted: i32,
+    /// `num_voters - deleted_voters` — the value the tally needs.
     pub num_active_voters: i32,
+    /// Number of voters who have actually cast a vote.
+    pub num_votes: i32,
     pub max_voters: i32,
     pub open_registration: bool,
     pub closed: bool,
@@ -162,10 +201,15 @@ pub struct PollOption {
 #[derive(Insertable, Debug, Clone, PartialEq)]
 #[diesel(table_name = crate::schema::polloptions)]
 pub struct NewPollOption {
-    pub id: Option<i32>,
     pub poll_id: i32,
     pub option_name: String,
     pub option_number: i32,
+}
+
+impl NewPollOption {
+    pub fn new(poll_id: i32, option_name: impl Into<String>, option_number: i32) -> Self {
+        Self { poll_id, option_name: option_name.into(), option_number }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -187,6 +231,15 @@ pub struct NewPollVoter {
     pub poll_id: i32,
     /// `NULL` = deleted account.
     pub user_id: Option<i64>,
+    /// `TINYINT(1) NOT NULL` with no DB default — must always be supplied.
+    pub voted: bool,
+}
+
+impl NewPollVoter {
+    /// A not-yet-voted registration.
+    pub fn new(poll_id: i32, user_id: Option<i64>) -> Self {
+        Self { poll_id, user_id, voted: false }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -274,6 +327,15 @@ pub struct ChatWhitelist {
 pub struct NewChatWhitelist {
     pub poll_id: i32,
     pub chat_id: i64,
+    /// `TINYINT(1) NOT NULL` with no DB default — must always be supplied.
+    pub broadcasted: bool,
+}
+
+impl NewChatWhitelist {
+    /// A whitelisted chat that has not been broadcast to yet.
+    pub fn new(poll_id: i32, chat_id: i64) -> Self {
+        Self { poll_id, chat_id, broadcasted: false }
+    }
 }
 
 // ---------------------------------------------------------------------------

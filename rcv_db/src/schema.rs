@@ -1,16 +1,15 @@
-// @generated automatically by Diesel CLI.
+// Hand-maintained: generated once with `diesel print-schema` against the
+// production schema and then corrected by hand.
 //
 // Column set and nullability mirror the live production schema (the
 // peewee migrations under `migrations/`), validated against a real
 // MariaDB instance. Only three tables carry a timestamp column:
 // `payments.created_at` and the two context tables' `last_updated_at`.
 // `voterankings` (not `voterrankings`) is the production table name.
-
-diesel::table! {
-    basemodel (id) {
-        id -> Integer,
-    }
-}
+//
+// `basemodel` and `typedmodel` are *abstract* peewee mixins
+// (`database/setup.py`) with no physical table, so they have no `table!`
+// definition here — their `id` column is inherited by each concrete model.
 
 diesel::table! {
     callbackcontextstate (id) {
@@ -115,12 +114,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    typedmodel (id) {
-        id -> Integer,
-    }
-}
-
-diesel::table! {
     usernamewhitelist (id) {
         id -> Integer,
         username -> Varchar,
@@ -164,7 +157,6 @@ diesel::joinable!(callbackcontextstate -> users (user_id));
 diesel::joinable!(messagecontextstate -> users (user_id));
 
 diesel::allow_tables_to_appear_in_same_query!(
-    basemodel,
     callbackcontextstate,
     chatwhitelist,
     messagecontextstate,
@@ -174,7 +166,6 @@ diesel::allow_tables_to_appear_in_same_query!(
     pollvoters,
     pollwinners,
     supporttickets,
-    typedmodel,
     usernamewhitelist,
     users,
     voterankings,

@@ -1,1 +1,0 @@
-diesel::internal::table_macro::SelectStatement<diesel::internal::table_macro::FromClause<table>, query_builder::select_clause::SelectClause<{type error}>>

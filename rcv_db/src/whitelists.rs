@@ -1,4 +1,3 @@
-
 //! Whitelist tables — ports of `ChatWhitelist` /
 //! `UsernameWhitelist` in `database/database.py`.
 
@@ -23,26 +22,25 @@ pub fn get_or_create(
     poll_id: i32,
     chat_id: i64,
 ) -> Result<(ChatWhitelist, bool)> {
-    // `created` from a pre-insert existence check: the driver reports a
-    // non-zero affected count even for the ignored (duplicate) insert, so it
-    // cannot distinguish the two cases. INSERT-IGNORE still keeps it atomic.
+    // `created` from a pre-insert existence check: `ON DUPLICATE KEY UPDATE
+    // id = id` reports a non-zero affected count even when nothing was
+    // inserted, so the count cannot distinguish the two cases. The upsert
+    // itself is still atomic and race-safe.
     let existed: bool = diesel::select(diesel::dsl::exists(
         cw_tbl::table.filter(cw_tbl::poll_id.eq(poll_id)).filter(cw_tbl::chat_id.eq(chat_id)),
     ))
     .get_result(conn)?;
     diesel::insert_into(cw_tbl::table)
-        .values((
-            cw_tbl::poll_id.eq(poll_id),
-            cw_tbl::chat_id.eq(chat_id),
-            cw_tbl::broadcasted.eq(false),
-        ))
+        .values(NewChatWhitelist::new(poll_id, chat_id))
         .on_conflict(diesel::dsl::DuplicatedKeys)
         .do_nothing()
         .execute(conn)?;
-    let row = cw_tbl::table
-        .filter(cw_tbl::poll_id.eq(poll_id))
-        .filter(cw_tbl::chat_id.eq(chat_id))
-        .first::<ChatWhitelist>(conn)?;
+    let row = crate::errors::not_found(
+        cw_tbl::table
+            .filter(cw_tbl::poll_id.eq(poll_id))
+            .filter(cw_tbl::chat_id.eq(chat_id))
+            .first::<ChatWhitelist>(conn),
+    )?;
     Ok((row, !existed))
 }
 
@@ -72,32 +70,22 @@ pub fn get(conn: &mut MysqlConnection, poll_id: i32, chat_id: i64) -> Result<Cha
 }
 
 /// `ChatWhitelist.rows.batch_insert(rows).execute()`
-/// (helpers/chat_contexts.py) — plain INSERT; the unique
-/// `(poll_id, chat_id)` index enforces no-duplicates like in python.
+/// (helpers/chat_contexts.py) — plain INSERT, not an upsert: the unique
+/// `(poll_id, chat_id)` index raises on duplicates exactly like the python
+/// original (`insert_many` without `on_conflict_ignore`).
 pub fn batch_insert(conn: &mut MysqlConnection, rows: &[NewChatWhitelist]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
-    let owned: Vec<_> = rows
-        .iter()
-        .map(|r| {
-            (
-                cw_tbl::poll_id.eq(r.poll_id),
-                cw_tbl::chat_id.eq(r.chat_id),
-                cw_tbl::broadcasted.eq(false),
-            )
-        })
-        .collect();
-    diesel::insert_into(cw_tbl::table)
-        .values(owned)
-        .execute(conn)?;
+    diesel::insert_into(cw_tbl::table).values(rows).execute(conn)?;
     Ok(())
 }
 
 // ---------------------------------------------------------- usernamewhitelist
 
 /// `UsernameWhitelist.rows.batch_insert(rows).execute()`
-/// (helpers/chat_contexts.py).
+/// (helpers/chat_contexts.py) — plain INSERT; duplicates on
+/// `(poll_id, username)` raise, matching the python original.
 pub fn usernamewhitelist_batch_insert(
     conn: &mut MysqlConnection,
     rows: &[NewUsernameWhitelist],
@@ -105,19 +93,7 @@ pub fn usernamewhitelist_batch_insert(
     if rows.is_empty() {
         return Ok(());
     }
-    let owned: Vec<_> = rows
-        .iter()
-        .map(|r| {
-            (
-                uw_tbl::username.eq(r.username.clone()),
-                uw_tbl::poll_id.eq(r.poll_id),
-                uw_tbl::user_id.eq(r.user_id),
-            )
-        })
-        .collect();
-    diesel::insert_into(uw_tbl::table)
-        .values(owned)
-        .execute(conn)?;
+    diesel::insert_into(uw_tbl::table).values(rows).execute(conn)?;
     Ok(())
 }
 
@@ -142,6 +118,7 @@ pub fn rows_for_poll(conn: &mut MysqlConnection, poll_id: i32) -> Result<Vec<Use
             .load::<UsernameWhitelist>(conn)?,
     )
 }
+
 /// `UsernameWhitelist.get(poll_id=..., username=...)`
 /// (poll_service registration: resolve a whitelisted username to its row).
 pub fn username_get(conn: &mut MysqlConnection, poll_id: i32, username: &str) -> Result<UsernameWhitelist> {

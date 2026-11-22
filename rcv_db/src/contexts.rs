@@ -59,16 +59,19 @@ pub fn callback_save_state(
         )
         .execute(tx)?;
 
-        // get existing (user, chat_id, context_type) row or create it
+        // get existing (user, chat_id, context_type) row or create it.
+        // `.optional()` so that only "no such row" becomes `None`; a dropped
+        // connection or integrity error must not be misread as "missing row".
         let existing = cb_tbl::table
             .filter(cb_tbl::user_id.eq(user_id))
             .filter(cb_tbl::chat_id.eq(chat_id))
             .filter(cb_tbl::context_type.eq(context_type.as_db_str()))
-            .first::<CallbackContextStateRow>(tx);
+            .first::<CallbackContextStateRow>(tx)
+            .optional()?;
         let ts = crate::connection::now();
         let row = match existing {
-            Ok(row) => row,
-            Err(_) => {
+            Some(row) => row,
+            None => {
                 diesel::insert_into(cb_tbl::table)
                     .values((
                         cb_tbl::user_id.eq(user_id),
@@ -144,15 +147,17 @@ pub fn message_save_state(
     state_json: &str,
 ) -> Result<MessageContextStateRow> {
     crate::connection::atomic(conn, |tx| {
+        // `.optional()` — see `callback_save_state` for the rationale.
         let existing = msg_tbl::table
             .filter(msg_tbl::user_id.eq(user_id))
             .filter(msg_tbl::message_id.eq(message_id))
             .filter(msg_tbl::context_type.eq(context_type.as_db_str()))
-            .first::<MessageContextStateRow>(tx);
+            .first::<MessageContextStateRow>(tx)
+            .optional()?;
         let ts = crate::connection::now();
         let row = match existing {
-            Ok(row) => row,
-            Err(_) => {
+            Some(row) => row,
+            None => {
                 diesel::insert_into(msg_tbl::table)
                     .values((
                         msg_tbl::user_id.eq(user_id),

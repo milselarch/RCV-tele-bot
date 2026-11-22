@@ -2,15 +2,20 @@
 name = "rcv_db"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.74"
+# diesel 2.3 requires 1.86; the pinned toolchain is newer.
+rust-version = "1.86"
 license = "MPL-2.0"
 description = "Database layer for the rcv_bot Telegram RCV service (Rust port of database/)"
 
 [dependencies]
-diesel = { version = "2.2.4", features = ["mysql", "chrono"] }
+# 2.3 added the mysql `ON DUPLICATE KEY UPDATE` support this crate relies on
+# (`on_conflict(DuplicatedKeys).do_nothing()/.do_update()`).
+diesel = { version = "2.3", features = ["mysql", "chrono"] }
 chrono = "0.4"
 thiserror = "2"
 percent-encoding = "2"
 
 [dev-dependencies]
-# none; integration tests use a live MariaDB via DATABASE_URL
+# The integration test suite (tests/integration.rs) needs a live MariaDB:
+#   RCV_DB_TEST_URL=mysql://user:pw@127.0.0.1:3306/rcv_test cargo test
+# The database name must contain "test" or the suite refuses to run.

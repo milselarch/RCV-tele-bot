@@ -1,5 +1,6 @@
 //! PollOptions / PollVoters / VoteRankings / PollWinners table operations.
 
+use diesel::dsl::DuplicatedKeys;
 use diesel::prelude::*;
 use crate::connection::atomic;
 use crate::errors::{not_found, DbError};
@@ -37,6 +38,26 @@ pub fn options_batch_insert(
     Ok(diesel::insert_into(po::table).values(options).execute(conn)?)
 }
 
+/// Client-side mirror of the `CHECK (special_value < 0)` constraint and the
+/// `option_id XOR special_value` invariant from the python source.
+///
+/// The database only enforces "special_value is negative"; that a row has
+/// exactly one of the two is purely an application rule, so it is checked here
+/// rather than relying on a constraint violation.
+fn validate_rankings(rows: &[NewVoteRanking]) -> Result<(), DbError> {
+    for r in rows {
+        let has_opt = r.option_id.is_some();
+        let has_spec = r.special_value.map(|s| s < 0).unwrap_or(false);
+        if has_opt == has_spec {
+            return Err(DbError::Internal(
+                "vote ranking must set exactly one of option_id / special_value(<0)"
+                    .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Fetch one option by id.
 pub fn option_get(
     conn: &mut MysqlConnection,
@@ -49,23 +70,30 @@ pub fn option_get(
 
 /// Get-or-create the poll-voter registration for (poll, user).
 ///
-/// Atomic under concurrency: `INSERT IGNORE` is a no-op on the
-/// `(poll_id, user_id)` unique key, then the row is read back. Returns
-/// `(voter, created)` where `created` is `true` only when this call inserted
-/// the row (mirrors peewee `get_or_create`).
+/// Safe under concurrency: the insert uses
+/// `ON DUPLICATE KEY UPDATE id = id` (a no-op on the `(poll_id, user_id)`
+/// unique key) and the row is then read back, so both racing callers get the
+/// same row. `ON DUPLICATE KEY` is preferred over `INSERT IGNORE`, which would
+/// also swallow foreign-key violations and truncation errors.
+///
+/// Returns `(voter, created)` mirroring peewee `get_or_create`'s boolean flag.
+/// The flag comes from a pre-insert existence check, so under a genuine race
+/// both callers can report `created == true` — informational only.
 pub fn poll_voter_get_or_create(
     conn: &mut MysqlConnection,
     poll_id: i32,
     user_id: i64,
 ) -> Result<(PollVoter, bool), DbError> {
-    // `created` via pre-insert existence check (affected count is unreliable
-    // for INSERT IGNORE — see whitelists::get_or_create).
+    // `created` via pre-insert existence check; the driver's affected-row
+    // count cannot distinguish "inserted" from "no-op conflict".
     let existed: bool = diesel::select(diesel::dsl::exists(
         pv::table.filter(pv::poll_id.eq(poll_id).and(pv::user_id.eq(user_id))),
     ))
     .get_result(conn)?;
-    diesel::insert_or_ignore_into(pv::table)
-        .values(NewPollVoter { poll_id, user_id: Some(user_id) })
+    diesel::insert_into(pv::table)
+        .values(NewPollVoter::new(poll_id, Some(user_id)))
+        .on_conflict(DuplicatedKeys)
+        .do_nothing()
         .execute(conn)?;
     let voter = not_found(
         pv::table
@@ -122,7 +150,7 @@ pub fn voters_batch_insert(
         return Ok(0);
     }
     let rows: Vec<NewPollVoter> =
-        user_ids.iter().map(|&uid| NewPollVoter { poll_id, user_id: Some(uid) }).collect();
+        user_ids.iter().map(|&uid| NewPollVoter::new(poll_id, Some(uid))).collect();
     Ok(diesel::insert_into(pv::table).values(rows).execute(conn)?)
 }
 
@@ -152,16 +180,7 @@ pub fn insert_rankings(
     conn: &mut MysqlConnection,
     rows: &[NewVoteRanking],
 ) -> Result<usize, DbError> {
-    for r in rows {
-        let has_opt = r.option_id.is_some();
-        let has_spec = r.special_value.map(|s| s < 0).unwrap_or(false);
-        if has_opt == has_spec {
-            return Err(DbError::Internal(
-                "vote ranking must set exactly one of option_id / special_value(<0)"
-                    .into(),
-            ));
-        }
-    }
+    validate_rankings(rows)?;
     if rows.is_empty() {
         return Ok(0);
     }
@@ -213,6 +232,9 @@ pub fn cast_vote(
     poll_voter_id: i32,
     new_rankings: &[NewVoteRanking],
 ) -> Result<bool, DbError> {
+    // Reject an invalid ranking set *before* touching the database, so a bad
+    // vote never leaves the previous rankings deleted.
+    validate_rankings(new_rankings)?;
     atomic(conn, |tx| {
         let deleted = diesel::delete(
             vr::table.filter(vr::poll_voter_id.eq(poll_voter_id)),
@@ -245,6 +267,21 @@ pub fn cast_vote(
 /// so concurrent unsynchronized calls could create duplicate rows. In
 /// practice the caller holds a Redis lock before calling this function
 /// (see `get_poll_winner` in the Python layer), making this a non-issue.
+/// Record (or recompute) the winner for a poll.
+///
+/// Keyed on `poll_id` **only** — there is deliberately no unique index on
+/// `pollwinners.poll_id` in production (python serialises this with a Redis
+/// lock), so this function avoids ever creating a second row for a poll.
+///
+/// `option_id` is `None` for a tie / no-winner state, which stores SQL `NULL`
+/// (distinct from "no winner computed yet", where no row exists at all).
+///
+/// One deliberate divergence from peewee: python's
+/// `PollWinners.build_from_fields(...).get_or_create()` returns an existing row
+/// *unchanged*, whereas this overwrites it with the supplied value, so
+/// re-running the tally is idempotent instead of silently keeping a stale
+/// result. Call [`delete_winner_for_poll`] first if you want strict
+/// "create-only" semantics.
 pub fn save_poll_winner(
     conn: &mut MysqlConnection,
     poll_id: i32,
@@ -280,20 +317,21 @@ pub fn read_poll_winner_id(
     conn: &mut MysqlConnection,
     poll_id: i32,
 ) -> Result<Option<i32>, DbError> {
-    // Verify the poll exists first (NotFound if not).
-    not_found(
-        crate::schema::polls::table.find(poll_id).first::<crate::models::Poll>(conn)
+    // Verify the poll exists first (NotFound if not). Selecting a single
+    // column keeps this cheap; the poll row itself is usually already cached
+    // by the caller (see `helpers/rcv_tally.py`).
+    let _: i32 = not_found(
+        crate::schema::polls::table
+            .find(poll_id)
+            .select(crate::schema::polls::id)
+            .first::<i32>(conn),
     )?;
-    // `first::<Option<i32>>` gives:
-    //   no row     -> Err(NotFound)
-    //   row+NULL   -> Ok(None)
-    //   row+Some(5)-> Ok(Some(5))
-    // We want: no row -> None, row+NULL -> None, row+5 -> Some(5)
-    // so: map NotFound to None, then flatten Option<Option<i32>>.
-    // `.first::<Option<i32>>` gives: no row -> Err(NotFound);
-    // row+NULL -> Ok(None); row+5 -> Ok(Some(5)).
-    // `not_found` maps NotFound -> Err(DbError::NotFound) ... but we want
-    // "no winner row" to be Ok(None), NOT an error. So handle NotFound -> None.
+    // Distinguish the three states, which is the whole point of this function:
+    //   no PollWinners row  -> Ok(None)   (winner not computed yet)
+    //   row with option_id NULL -> Ok(None) (tie / no winner)
+    //   row with option_id = 5  -> Ok(Some(5))
+    // Only `diesel::result::Error::NotFound` maps to `None`; every other error
+    // is propagated so a dropped connection is never mistaken for "no winner".
     let r = match pw::table
         .filter(pw::poll_id.eq(poll_id))
         .select(pw::option_id)
