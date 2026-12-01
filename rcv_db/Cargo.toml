@@ -10,10 +10,15 @@ description = "Database layer for the rcv_bot Telegram RCV service (Rust port of
 [dependencies]
 # 2.3 added the mysql `ON DUPLICATE KEY UPDATE` support this crate relies on
 # (`on_conflict(DuplicatedKeys).do_nothing()/.do_update()`).
-diesel = { version = "2.3", features = ["mysql", "chrono"] }
+diesel = { version = "2.3", features = ["mysql", "chrono", "r2d2"] }
 chrono = "0.4"
 thiserror = "2"
 percent-encoding = "2"
+
+# Re-exported through `diesel::r2d2`, but pinned explicitly so the pooling
+# behaviour (`test_on_check_out` on by default, `idle_timeout` support) is
+# visible in this manifest rather than only in the transitive graph.
+r2d2 = "0.8"
 
 [dev-dependencies]
 # The integration test suite (tests/integration.rs) needs a live MariaDB:

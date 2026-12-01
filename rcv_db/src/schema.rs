@@ -1,10 +1,13 @@
 // Hand-maintained: generated once with `diesel print-schema` against the
 // production schema and then corrected by hand.
 //
-// Column set and nullability mirror the live production schema (the
-// peewee migrations under `migrations/`), validated against a real
-// MariaDB instance. Only three tables carry a timestamp column:
-// `payments.created_at` and the two context tables' `last_updated_at`.
+// Column set, nullability and column order mirror the live production schema
+// (created by `database/setup.py::initialize_db` from the peewee models after
+// migrations 001/002), validated against a real MariaDB instance. There are no
+// audit/`created_at` columns anywhere: the only timestamp columns are
+// `payments.created_at`, `polls.open_time`, `polls.close_time`,
+// `users.deleted_at`, `payments.refunded_at` and the two context tables'
+// `last_updated_at`.
 // `voterankings` (not `voterrankings`) is the production table name.
 //
 // `basemodel` and `typedmodel` are *abstract* peewee mixins

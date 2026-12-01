@@ -4,9 +4,17 @@
 //! Insert structs omit every column that is `NOT NULL` without a DB-level
 //! default, because MariaDB `STRICT_TRANS_TABLES` rejects inserts that leave
 //! such columns unset — the caller must supply them explicitly.
+//!
+//! The twelve full-row structs (`User`, `Poll`, `PollOption`, `PollVoter`,
+//! `VoteRanking`, `PollWinner`, `ChatWhitelist`, `UsernameWhitelist`,
+//! `Payment`, `SupportTicket`, `CallbackContextStateRow`,
+//! `MessageContextStateRow`) derive `Selectable` on top of `Queryable`, so
+//! `Table::as_select()` is available and the struct-to-column mapping is
+//! checked by the compiler: a renamed, retyped or removed field fails the build
+//! instead of silently shifting a positional `Queryable` read.
 
 use diesel::prelude::*;
-use diesel::{Insertable, Queryable};
+use diesel::{Insertable, Queryable, Selectable};
 use crate::errors::DbError;
 use crate::types::SubscriptionTiers;
 
@@ -14,7 +22,8 @@ use crate::types::SubscriptionTiers;
 // users
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::users)]
 pub struct User {
     pub id: i64,
     pub tele_id: i64,
@@ -70,7 +79,8 @@ pub struct UserUpdate {
 // polls
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::polls)]
 pub struct Poll {
     pub id: i32,
     /// Production column is `desc`; the Python model aliases it as `question`.
@@ -149,6 +159,18 @@ impl NewPoll {
     }
 }
 
+impl NewPoll {
+    /// Start from a non-zero `num_voters`.
+    ///
+    /// `new()` zeroes every counter so a caller can never forget a `NOT NULL`
+    /// column; poll creation is the one caller that legitimately starts above
+    /// zero, because it pre-enrols its whitelisted voters.
+    pub fn with_num_voters(mut self, num_voters: i32) -> Self {
+        self.num_voters = num_voters;
+        self
+    }
+}
+
 /// Atomic partial update. `None` = leave unchanged. `close_time` is `NOT NULL`
 /// in production, so a single `Option` (skip-or-set) is sufficient.
 #[derive(AsChangeset, Debug, Default, Clone, PartialEq)]
@@ -190,7 +212,8 @@ pub struct PollMetadata {
 // polloptions
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::polloptions)]
 pub struct PollOption {
     pub id: i32,
     pub poll_id: i32,
@@ -216,7 +239,8 @@ impl NewPollOption {
 // pollvoters
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::pollvoters)]
 pub struct PollVoter {
     pub id: i32,
     pub poll_id: i32,
@@ -246,7 +270,8 @@ impl NewPollVoter {
 // voterankings
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::voterankings)]
 pub struct VoteRanking {
     pub id: i32,
     pub poll_voter_id: i32,
@@ -295,7 +320,8 @@ impl NewVoteRanking {
 // pollwinners
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::pollwinners)]
 pub struct PollWinner {
     pub id: i32,
     pub poll_id: i32,
@@ -314,7 +340,8 @@ pub struct NewPollWinner {
 // chatwhitelist
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::chatwhitelist)]
 pub struct ChatWhitelist {
     pub id: i32,
     pub poll_id: i32,
@@ -342,7 +369,8 @@ impl NewChatWhitelist {
 // usernamewhitelist
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::usernamewhitelist)]
 pub struct UsernameWhitelist {
     pub id: i32,
     pub username: String,
@@ -364,7 +392,8 @@ pub struct NewUsernameWhitelist {
 // payments
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::payments)]
 pub struct Payment {
     pub id: i32,
     pub user_id: i64,
@@ -444,7 +473,8 @@ pub struct PaymentUpdate {
 // supporttickets
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::supporttickets)]
 pub struct SupportTicket {
     pub id: i64,
     pub info: String,
@@ -471,7 +501,8 @@ impl NewSupportTicket {
 // callbackcontextstate / messagecontextstate
 // ---------------------------------------------------------------------------
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::callbackcontextstate)]
 pub struct CallbackContextStateRow {
     pub id: i64,
     pub user_id: i64,
@@ -491,7 +522,8 @@ pub struct NewCallbackContextState {
     pub last_updated_at: chrono::NaiveDateTime,
 }
 
-#[derive(Queryable, Debug, Clone, PartialEq)]
+#[derive(Queryable, Selectable, Debug, Clone, PartialEq)]
+#[diesel(table_name = crate::schema::messagecontextstate)]
 pub struct MessageContextStateRow {
     pub id: i64,
     pub user_id: i64,
@@ -509,4 +541,62 @@ pub struct NewMessageContextState {
     pub context_type: String,
     pub state: String,
     pub last_updated_at: chrono::NaiveDateTime,
+}
+
+// ---------------------------------------------------------------------------
+// compile-time schema conformance
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diesel::mysql::Mysql;
+    use diesel::{Selectable, SelectableHelper};
+
+    /// `as_select()` for the MySQL backend, spelled out so the test does not
+    /// depend on inference: `SelectableHelper` is generic over the backend.
+    fn sel<T>() -> diesel::dsl::AsSelect<T, Mysql>
+    where
+        T: Selectable<Mysql> + SelectableHelper<Mysql>,
+    {
+        T::as_select()
+    }
+
+    #[test]
+    fn new_poll_zeroes_counters_unless_told_otherwise() {
+        let t = chrono::NaiveDate::from_ymd_opt(2024, 1, 1)
+            .unwrap()
+            .and_hms_opt(0, 0, 0)
+            .unwrap();
+        let poll = NewPoll::new("q", 1, t, t);
+        assert_eq!(
+            (poll.num_voters, poll.num_votes, poll.deleted_voters),
+            (0, 0, 0)
+        );
+        let pre_enrolled = NewPoll::new("q", 1, t, t).with_num_voters(3);
+        assert_eq!(pre_enrolled.num_voters, 3);
+        assert_eq!((pre_enrolled.num_votes, pre_enrolled.deleted_voters), (0, 0));
+    }
+
+    /// No query runs here: building the select statements is enough to make
+    /// the compiler check every `Selectable` derive against `crate::schema`.
+    /// A field that does not exist as a column, or whose type does not match
+    /// the column's SQL type, fails this module at compile time.
+    #[test]
+    fn row_structs_map_onto_their_tables() {
+        let _ = crate::schema::users::table.select(sel::<User>());
+        let _ = crate::schema::polls::table.select(sel::<Poll>());
+        let _ = crate::schema::polloptions::table.select(sel::<PollOption>());
+        let _ = crate::schema::pollvoters::table.select(sel::<PollVoter>());
+        let _ = crate::schema::voterankings::table.select(sel::<VoteRanking>());
+        let _ = crate::schema::pollwinners::table.select(sel::<PollWinner>());
+        let _ = crate::schema::chatwhitelist::table.select(sel::<ChatWhitelist>());
+        let _ = crate::schema::usernamewhitelist::table.select(sel::<UsernameWhitelist>());
+        let _ = crate::schema::payments::table.select(sel::<Payment>());
+        let _ = crate::schema::supporttickets::table.select(sel::<SupportTicket>());
+        let _ = crate::schema::callbackcontextstate::table
+            .select(sel::<CallbackContextStateRow>());
+        let _ = crate::schema::messagecontextstate::table
+            .select(sel::<MessageContextStateRow>());
+    }
 }

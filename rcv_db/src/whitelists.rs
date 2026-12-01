@@ -73,6 +73,22 @@ pub fn get(conn: &mut MysqlConnection, poll_id: i32, chat_id: i64) -> Result<Cha
 /// (helpers/chat_contexts.py) — plain INSERT, not an upsert: the unique
 /// `(poll_id, chat_id)` index raises on duplicates exactly like the python
 /// original (`insert_many` without `on_conflict_ignore`).
+/// `ChatWhitelist.get(...).delete_instance()` — used when the poll creator
+/// un-whitelists a chat for self-registration. Returns false if absent.
+pub fn remove(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    chat_id: i64,
+) -> Result<bool> {
+    let affected = diesel::delete(
+        cw_tbl::table
+            .filter(cw_tbl::poll_id.eq(poll_id))
+            .filter(cw_tbl::chat_id.eq(chat_id)),
+    )
+    .execute(conn)?;
+    Ok(affected > 0)
+}
+
 pub fn batch_insert(conn: &mut MysqlConnection, rows: &[NewChatWhitelist]) -> Result<()> {
     if rows.is_empty() {
         return Ok(());
@@ -139,4 +155,37 @@ pub fn set_user_id(conn: &mut MysqlConnection, entry_id: i32, user_id: i64) -> R
     crate::errors::not_found(
         uw_tbl::table.find(entry_id).first::<UsernameWhitelist>(conn)
     )
+}
+
+/// Resolve `(poll_id, username)`, inserting the entry with a `NULL` user if
+/// it does not exist yet (mirrors the python
+/// `UsernameWhitelist.build_from_fields(...).get_or_create()` calls in
+/// `poll_service.register_user_id`).
+pub fn usernamewhitelist_get_or_create(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    username: &str,
+) -> Result<(UsernameWhitelist, bool)> {
+    let existed: bool = diesel::select(diesel::dsl::exists(
+        uw_tbl::table
+            .filter(uw_tbl::poll_id.eq(poll_id))
+            .filter(uw_tbl::username.eq(username)),
+    ))
+    .get_result(conn)?;
+    diesel::insert_into(uw_tbl::table)
+        .values((
+            uw_tbl::poll_id.eq(poll_id),
+            uw_tbl::username.eq(username),
+            uw_tbl::user_id.eq::<Option<i64>>(None),
+        ))
+        .on_conflict(diesel::dsl::DuplicatedKeys)
+        .do_nothing()
+        .execute(conn)?;
+    let row = crate::errors::not_found(
+        uw_tbl::table
+            .filter(uw_tbl::poll_id.eq(poll_id))
+            .filter(uw_tbl::username.eq(username))
+            .first::<UsernameWhitelist>(conn),
+    )?;
+    Ok((row, !existed))
 }

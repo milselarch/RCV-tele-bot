@@ -58,12 +58,8 @@ class MessageContextState(BaseModel):
     @classmethod
     def prune_expired_contexts(cls):
         # remove expired contexts from the database
-        date_stamp = datetime.datetime.now()
-        deletion_cutoff = date_stamp - constants.DELETE_CONTEXTS_BACKLOG
-        # noinspection PyTypeChecker
-        cls.delete().where(
-            cls.last_updated_at < deletion_cutoff
-        ).execute()
+        from database import api
+        api.contexts.prune_expired_message_contexts()
 
     @classmethod
     def build_from_fields(
@@ -103,38 +99,26 @@ class SerializableMessageContext(pydantic.BaseModel, metaclass=ABCMeta):
     def get_context_type(self) -> MessageContextStateTypes:
         raise NotImplementedError
 
-    def save_state(self) -> MessageContextState:
-        user_id = self.get_user_id()
-        message_id = self.get_message_id()
-
-        with database_proxy.atomic():
-            context_state, _ = MessageContextState.build_from_fields(
-                user_id=user_id, message_id=message_id,
-                context_type=self.get_context_type()
-            ).get_or_create()
-
-            context_state.update_state(self)
-            return context_state
+    def save_state(self):
+        # no other-type cleanup here: message contexts have a single type.
+        # `database.api` is imported lazily (circular at module load time).
+        from database import api
+        return api.contexts.message_context_save_state(
+            self.get_user_id(), self.get_message_id(),
+            self.get_context_type(), self.dump_to_json_str()
+        )
 
     def delete_context(
         self, user_id: UserID, message_id: int
     ) -> bool:
-        with database_proxy.atomic():
-            context_state_res = MessageContextState.build_from_fields(
-                user_id=user_id, message_id=message_id,
-                context_type=self.get_context_type()
-            ).safe_get()
-
-            if context_state_res.is_err():
-                return False
-
-            context_state = context_state_res.unwrap()
-            context_state.delete_instance()
-            return True
+        from database import api
+        return api.contexts.message_context_delete(
+            user_id, message_id, self.get_context_type()
+        )
 
     @classmethod
     def load(
-        cls: Type[P], context: MessageContextState
+        cls: Type[P], context: MessageContextState | "ContextStateRow"
     ) -> Result[P, ValueError]:
         try:
             model: P = cls.model_validate_json(context.state)

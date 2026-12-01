@@ -21,9 +21,9 @@ from helpers.commands import Command
 from helpers.constants import BLANK_ID
 from tele_helpers import ModifiedTeleUpdate, TelegramHelpers
 from telegram.ext import ContextTypes
-from database import (
-    Polls, Payments, db, SerializableChatContext, ChatContextStateTypes
-)
+from database import SerializableChatContext, ChatContextStateTypes
+from database.api.polls import PollRow
+from database import api as _api
 
 
 class InvoiceTypes(StrEnum):
@@ -126,7 +126,7 @@ class BasePaymentHandler(object, metaclass=ABCMeta):
 
 @dataclasses.dataclass
 class ProcessPaymentsResult(object):
-    poll: Polls
+    poll: PollRow
     initial_max_voters: int
     new_max_voters: int
 
@@ -150,11 +150,10 @@ class IncreaseVoteLimitHandler(BasePaymentHandler):
 
         invoice = invoice_res.unwrap()
         poll_id = invoice.poll_id
-        poll_res = Polls.build_from_fields(poll_id=poll_id).safe_get()
-        if poll_res.is_err():
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             return await fail(f"Failed to get poll #{poll_id}")
 
-        poll = poll_res.unwrap()
         if poll.closed:
             # TODO: fix potential race condition between pre-checkout and
             #   poll being closed at the same time to avoid making payments
@@ -181,19 +180,17 @@ class IncreaseVoteLimitHandler(BasePaymentHandler):
 
         invoice = load_invoice_result.unwrap()
         voters_increase = invoice.voters_increase
-        receipt_res = Payments.build_from_fields(
-            payment_id=invoice.payment_id
-        ).safe_get()
+        receipt = _api.payments.payment_get(invoice.payment_id)
 
-        if receipt_res.is_err():
+        if receipt is None:
             self.logger.error(f"RECEIPT GET ERR: CHR#{payment_charge_id}")
             return await update.message.reply_text("Error loading receipt")
 
         invoice = load_invoice_result.unwrap()
-        receipt: Payments = receipt_res.unwrap()
-        receipt.telegram_payment_charge_id = payment_charge_id
-        receipt.paid = True
-        receipt.save()
+        receipt = _api.payments.payment_update(
+            invoice.payment_id,
+            telegram_payment_charge_id=payment_charge_id, paid=True,
+        )
 
         process_res = self._process_payment(
             invoice=invoice, receipt=receipt,
@@ -218,23 +215,24 @@ class IncreaseVoteLimitHandler(BasePaymentHandler):
 
     def _process_payment(
         self, invoice: IncreaseVoterLimitParams,
-        receipt: Payments, voters_increase: int
+        receipt, voters_increase: int
     ) -> Result[ProcessPaymentsResult, Exception]:
-        with db.atomic():
-            poll_id = invoice.poll_id
-            poll_res = Polls.build_from_fields(poll_id=poll_id).safe_get()
-            if poll_res.is_err():
-                self.logger.error(f"FAILED TO GET POLL {poll_id}")
-                return Err(ValueError(f"Failed to get poll #{poll_id}"))
+        # the limit bump and the `processed` flag land in one transaction, so
+        # a crash in between can never grant voters that were not paid for
+        poll_id = invoice.poll_id
+        try:
+            (
+                initial_max_voters, new_max_voters, receipt
+            ) = _api.payments.payment_apply_voter_increase(
+                poll_id, receipt.id, voters_increase
+            )
+        except Exception:
+            self.logger.error(f"FAILED TO GET POLL {poll_id}")
+            return Err(ValueError(f"Failed to get poll #{poll_id}"))
 
-            poll = poll_res.unwrap()
-            initial_max_voters = poll.max_voters
-            poll.max_voters += voters_increase
-            new_max_voters = poll.max_voters
-            poll.save()
-
-            receipt.processed = True
-            receipt.save()
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
+            return Err(ValueError(f"Failed to get poll #{poll_id}"))
 
         return Ok(ProcessPaymentsResult(
             poll=poll, initial_max_voters=initial_max_voters,
@@ -331,16 +329,13 @@ class PaymentHandlers(object):
             return await fail(error_message)
 
         payment_id = base_invoice_params.payment_id
-        receipt_res = Payments.build_from_fields(
-            payment_id=payment_id
-        ).safe_get()
+        receipt = _api.payments.payment_get(payment_id)
 
-        if receipt_res.is_err():
+        if receipt is None:
             # checks if payment has corresponding receipt
             return await fail("Payment form has expired (1)")
 
         # checks if receipt has expired first
-        receipt: Payments = receipt_res.unwrap()
         receipt_age = datetime.datetime.now() - receipt.created_at
         if receipt_age > constants.RECEIPT_VALIDITY_BACKLOG:
             return await fail("Payment form has expired (2)")
@@ -368,7 +363,9 @@ class PaymentHandlers(object):
             )
         elif constants.ID_PATTERN.match(raw_args) is not None:
             poll_id = int(raw_args)
-            poll_res = Polls.get_as_creator(poll_id, user.get_user_id())
+            poll_res = _api.polls.poll_get_as_creator(
+                poll_id, user.get_user_id()
+            )
             if poll_res.is_err():
                 return await msg.reply_text(
                     strings.MAX_VOTERS_NOT_EDITABLE
@@ -413,15 +410,15 @@ class PaymentHandlers(object):
         user = update.user
 
         # print(f'{poll_id=}, {new_max_voters=}')
-        poll_res = Polls.build_from_fields(
-            poll_id=poll_id, creator_id=user.get_user_id()
-        ).safe_get()
+        poll_res = _api.polls.poll_get_or_none_by_creator(
+            poll_id, user.get_user_id()
+        )
 
-        if poll_res.is_err():
+        if poll_res is None:
             await message.reply_text(strings.MAX_VOTERS_NOT_EDITABLE)
             return False
 
-        poll = poll_res.unwrap()
+        poll = poll_res
         if poll.max_voters >= new_max_voters:
             await message.reply_text(strings.INVALID_MAX_VOTERS)
             return False
@@ -434,16 +431,15 @@ class PaymentHandlers(object):
             poll_id=poll_id, voters_increase=voters_increase
         )
 
-        with db.atomic():
-            receipt: Payments = Payments.build_from_fields(
-                user_id=user.get_user_id(), amount=payment_amount
-            ).create()
-
-            receipt_id = receipt.id
-            invoice.payment_id = receipt_id
-            invoice_payload = invoice.dump_to_json_str()
-            receipt.invoice_payload = invoice_payload
-            receipt.save()
+        receipt = _api.payments.payment_create(
+            user.get_user_id(), payment_amount
+        )
+        receipt_id = receipt.id
+        invoice.payment_id = receipt_id
+        invoice_payload = invoice.dump_to_json_str()
+        _api.payments.payment_update(
+            receipt_id, invoice_payload=invoice_payload
+        )
 
         # INC_MAX_VOTERS_INVOICE = str(StartGetParams.INC_MAX_VOTERS_INVOICE)
         await context.bot.send_invoice(

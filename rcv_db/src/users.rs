@@ -9,6 +9,43 @@ use crate::schema::users as u;
 use crate::schema::{polls as pt, pollvoters as pv, usernamewhitelist as uwn};
 use crate::constants::DELETE_USERS_BACKLOG;
 
+/// Fetch a user by primary key.
+pub fn get_by_id(
+    conn: &mut MysqlConnection,
+    user_id: i64,
+) -> Result<User, DbError> {
+    not_found(u::table.find(user_id).first::<User>(conn))
+}
+
+/// Insert a user (peewee `Users.create`).
+pub fn create(
+    conn: &mut MysqlConnection,
+    new_user: &NewUser,
+) -> Result<User, DbError> {
+    diesel::insert_into(u::table).values(new_user).execute(conn)?;
+    not_found(
+        u::table.filter(u::tele_id.eq(new_user.tele_id)).first::<User>(conn)
+    )
+}
+
+/// Filter by any combination of `tele_id` / `username` (both `None` = every
+/// user). Mirrors `Users.build_from_fields(tele_id=..., username=...)
+/// .select()`.
+pub fn select(
+    conn: &mut MysqlConnection,
+    tele_id: Option<i64>,
+    username: Option<&str>,
+) -> Result<Vec<User>, DbError> {
+    let mut query = u::table.into_boxed();
+    if let Some(tele_id) = tele_id {
+        query = query.filter(u::tele_id.eq(tele_id));
+    }
+    if let Some(username) = username {
+        query = query.filter(u::username.eq(username));
+    }
+    Ok(query.load::<User>(conn)?)
+}
+
 /// Fetch a user by telegram id.
 pub fn get_by_tele_id(
     conn: &mut MysqlConnection,
@@ -34,6 +71,7 @@ pub fn get_by_tele_id(
 pub fn get_or_create_by_tele_id(
     conn: &mut MysqlConnection,
     tele_id: i64,
+    username: Option<String>,
 ) -> Result<(User, bool), DbError> {
     // `created` via pre-insert existence check (see whitelists::get_or_create
     // for why the driver's affected count is unusable for INSERT IGNORE).
@@ -42,7 +80,7 @@ pub fn get_or_create_by_tele_id(
     ))
     .get_result(conn)?;
     diesel::insert_into(u::table)
-        .values(NewUser::new(tele_id, None))
+        .values(NewUser::new(tele_id, username))
         .on_conflict(DuplicatedKeys)
         .do_nothing()
         .execute(conn)?;
@@ -76,6 +114,21 @@ pub fn batch_insert(
         .do_nothing()
         .execute(conn)?;
     Ok(())
+}
+
+/// Every user whose telegram id is in `tele_ids`; unordered, and ids without
+/// a row are simply absent from the result. One `tele_id IN (...)` statement
+/// (peewee `Users.select().where(Users.tele_id.in_(...))`).
+pub fn select_by_tele_ids(
+    conn: &mut MysqlConnection,
+    tele_ids: &[i64],
+) -> Result<Vec<User>, DbError> {
+    if tele_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(u::table
+        .filter(u::tele_id.eq_any(tele_ids))
+        .load::<User>(conn)?)
 }
 
 /// Atomically set a user's username by telegram id.
@@ -119,6 +172,8 @@ pub fn update(
     if *update == UserUpdate::default() {
         return Ok(not_found(u::table.find(user_id).first::<User>(conn))?);
     }
+    // diesel connects with CLIENT_FOUND_ROWS (`mysql/connection/url.rs`), so
+    // this is *matched* rows: 0 means "no such row", not "no column changed".
     let n = diesel::update(u::table.find(user_id)).set(update).execute(conn)?;
     if n == 0 {
         return Err(DbError::NotFound);
@@ -126,13 +181,29 @@ pub fn update(
     Ok(not_found(u::table.find(user_id).first::<User>(conn))?)
 }
 
-/// Soft-delete a user's account.
+/// Delete a user's account (hard delete of the row; there is no soft delete
+/// here — `prune_deleted_users` is the separate soft-delete sweep).
 ///
 /// For each poll the user is registered in: if the poll is closed the voter
 /// row's `user_id` is nulled (retaining the vote); otherwise `deleted_voters`
 /// is incremented and the registration row removed. Username-whitelist links
-/// are unlinked, and the user row is removed. Mirrors `Users.delete_account`,
-/// all within one transaction.
+/// are unlinked and the user row is removed, all within one transaction.
+///
+/// # Deliberate divergence from `Users.delete_account`
+///
+/// Python deletes the user row and lets `ON DELETE CASCADE` remove the
+/// `usernamewhitelist` rows outright; this port instead nulls their `user_id`,
+/// so a whitelist grant for the same username **survives** account deletion.
+/// Keeping the grant is less surprising for the remaining participants: the
+/// username in that poll was already vetted, and a later account that re-takes
+/// the username is whitelisted again instead of being locked out. The row is a
+/// `(poll_id, username)` grant with a nullable owner, so the surviving row
+/// reads back as "unlinked but still granted".
+///
+/// Note the unlink is authoritative — MySQL runs the FK's `ON DELETE CASCADE`
+/// *after* this statement, and the row is no longer referenced by the time the
+/// user row is deleted. `prune_deleted_users` therefore never revokes a grant.
+/// See the "divergences" section of the README.
 pub fn delete_account(
     conn: &mut MysqlConnection,
     user: &User,

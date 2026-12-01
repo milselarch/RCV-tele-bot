@@ -12,7 +12,6 @@ import dataclasses
 import typing
 import database
 
-from typing import Any
 from strenum import StrEnum
 from requests import PreparedRequest
 from helpers.config_loader import BotConfig, ConfigLoader
@@ -31,17 +30,16 @@ from py_rcv import PyEliminationStrategies
 from helpers.message_buillder import MessageBuilder
 from helpers.special_votes import SpecialVotes
 
-from database import (
-    Polls, PollVoters, UsernameWhitelist, PollOptions, VoteRankings,
-    db, Users
-)
+from database import Polls, Users
+from database.api.whitelists import UsernameWhitelistRow
+from database.api.polls import PollRow
+from database.api.voters import PollVoterRow
 from telegram import (
     InlineKeyboardButton, InlineKeyboardMarkup, User as TeleUser,
     ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, Bot as TelegramBot
 )
-from database.database import (
-    UserID, PollMetadata, ChatWhitelist
-)
+from database import api as _api
+from database.database import UserID, PollMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -171,7 +169,7 @@ class PollService(object):
     def verify_voter(
         cls, poll_id: int, user_id: UserID, username: Optional[str] = None,
         chat_id: Optional[int] = None
-    ) -> Result[tuple[PollVoters, bool], UserRegistrationStatus]:
+    ) -> Result[tuple[PollVoterRow, bool], UserRegistrationStatus]:
         """
         Checks if the user is a member of the poll
         Attempts to auto enroll user if their username is whitelisted
@@ -180,7 +178,7 @@ class PollService(object):
         and whether user was newly whitelisted from chat whitelist
         """
         
-        poll_voter_res = PollVoters.get_poll_voter(poll_id, user_id)
+        poll_voter_res = _api.voters.poll_voter_get(poll_id, user_id)
         if poll_voter_res.is_ok():
             poll_voter = poll_voter_res.unwrap()
             return Ok((poll_voter, False))
@@ -222,7 +220,7 @@ class PollService(object):
             ignore_voter_limit=False, username=username_str
         )
         if register_result.is_ok():
-            poll_voter: PollVoters = register_result.unwrap()
+            poll_voter: PollVoterRow = register_result.unwrap()
             return Ok((poll_voter, False))
 
         return Err(register_result.unwrap_err())
@@ -231,7 +229,7 @@ class PollService(object):
     def _register_voter_from_chat_whitelist(
         cls, poll_id: int, user_id: UserID, ignore_voter_limit: bool = False,
         chat_id: int | None = None
-    ) -> Result[tuple[PollVoters, bool], UserRegistrationStatus]:
+    ) -> Result[tuple[PollVoterRow, bool], UserRegistrationStatus]:
         """
         return Ok value is poll_voter, and whether registration
         was newly made
@@ -243,80 +241,73 @@ class PollService(object):
         assert isinstance(poll_id, int)
         assert isinstance(user_id, int)
         # print('CHAT_WHITELIST', chat_id)
-        if not ChatWhitelist.is_whitelisted(poll_id, chat_id):
+        if not _api.whitelists.chat_whitelist_is_whitelisted(
+            poll_id, chat_id
+        ):
             return Err(UserRegistrationStatus.NOT_WHITELISTED)
 
-        with db.atomic() as transaction:
-            register_result = cls.register_user_id(
-                poll_id=poll_id, user_id=user_id,
-                ignore_voter_limit=ignore_voter_limit,
-                from_whitelist=False
-            )
-            if register_result.is_err():
-                transaction.rollback()
-                return register_result
-
-            return register_result
+        # `register_user_id` is a single transaction on both backends, so no
+        # outer atomic block is needed (the old one only existed to undo a
+        # failed registration, which never writes in the first place).
+        return cls.register_user_id(
+            poll_id=poll_id, user_id=user_id,
+            ignore_voter_limit=ignore_voter_limit,
+            from_whitelist=False
+        )
 
     @classmethod
     def register_from_username_whitelist(
         cls, poll_id: int, user_id: UserID, ignore_voter_limit: bool,
         username: str
-    ) -> Result[PollVoters, UserRegistrationStatus]:
+    ) -> Result[PollVoterRow, UserRegistrationStatus]:
         """
         Given a username whitelist entry that is unoccupied:
-        1.  assign a user_id to the whitelist entry
-        2.  register the user_id to the list of poll voters if
+        1.  register the user_id to the list of poll voters if
             it doesn't already exist
+        2.  assign a user_id to the whitelist entry
         3.  Increment the count for the number of poll voters if
             a new poll voter entry was created
+
+        Claiming the whitelist entry happens *after* the registration: the
+        pre-port code claimed first and rolled the claim back when the
+        registration was refused, so a refused registration never left the
+        username claimed by a non-voter.
         """
         assert isinstance(username, str)
         assert isinstance(poll_id, int)
         assert isinstance(user_id, int)
 
-        with db.atomic() as transaction:
-            whitelist_user_result = cls.get_whitelist_entry(
-                username=username, poll_id=poll_id,
-                user_id=user_id
-            )
-            if whitelist_user_result.is_err():
-                transaction.rollback()
-                return Err(whitelist_user_result.unwrap_err())
+        whitelist_user_result = cls.get_whitelist_entry(
+            username=username, poll_id=poll_id,
+            user_id=user_id
+        )
+        if whitelist_user_result.is_err():
+            return Err(whitelist_user_result.unwrap_err())
 
-            whitelist_entry = whitelist_user_result.unwrap()
-            whitelist_entry_id = whitelist_entry.id
-            assert isinstance(whitelist_entry_id, int)
-            whitelisted_user = whitelist_entry.user
-            # increment number of registered voters
-            whitelist_inapplicable = (
-                (whitelisted_user is not None) and
-                (whitelisted_user.id != user_id)
-            )
+        whitelist_entry = whitelist_user_result.unwrap()
+        whitelist_entry_id = whitelist_entry.id
+        assert isinstance(whitelist_entry_id, int)
+        whitelisted_user_id = whitelist_entry.user_id
 
-            if whitelist_inapplicable:
-                transaction.rollback()
-                return Err(UserRegistrationStatus.USERNAME_TAKEN)
+        if whitelisted_user_id is not None and whitelisted_user_id != user_id:
+            return Err(UserRegistrationStatus.USERNAME_TAKEN)
 
-            if whitelisted_user is None:
-                UsernameWhitelist.update({
-                    UsernameWhitelist.user: user_id
-                }).where(
-                    UsernameWhitelist.id == whitelist_entry_id
-                ).execute()
+        register_result = cls.register_user_id(
+            poll_id=poll_id, user_id=user_id,
+            ignore_voter_limit=ignore_voter_limit,
+            from_whitelist=True
+        )
 
-            register_result = cls.register_user_id(
-                poll_id=poll_id, user_id=user_id,
-                ignore_voter_limit=ignore_voter_limit,
-                from_whitelist=True
+        if register_result.is_err():
+            return Err(register_result.unwrap_err())
+
+        if whitelisted_user_id is None:
+            _api.whitelists.username_whitelist_set_user_id(
+                whitelist_entry_id, user_id
             )
 
-            if register_result.is_err():
-                transaction.rollback()
-                return Err(register_result.unwrap_err())
-
-            poll_voter_row, _ = register_result.unwrap()
-            return Ok(poll_voter_row)
+        poll_voter_row, _ = register_result.unwrap()
+        return Ok(poll_voter_row)
 
     @staticmethod
     def reg_status_to_msg(
@@ -345,7 +336,7 @@ class PollService(object):
     def register_user_id(
         poll_id: int, user_id: UserID, ignore_voter_limit: bool,
         from_whitelist: bool = False
-    ) -> Result[Tuple[PollVoters, bool], UserRegistrationStatus]:
+    ) -> Result[Tuple[PollVoterRow, bool], UserRegistrationStatus]:
         """
         Attempts to register a user for a poll using their user_id
 
@@ -359,43 +350,24 @@ class PollService(object):
         :return:
         Ok value is PollVoter row and whether new PollVoter entry was created
         """
-        with db.atomic():
-            try:
-                poll = Polls.get(id=poll_id)
-            except Polls.DoesNotExist:
-                return Err(UserRegistrationStatus.POLL_NOT_FOUND)
+        # the limit check, the registration and the voter-count bump are one
+        # transaction inside the api layer
+        try:
+            poll_voter, voter_row_created = _api.voters.poll_voter_register(
+                poll_id, user_id,
+                ignore_voter_limit=ignore_voter_limit,
+                from_whitelist=from_whitelist
+            )
+        except Polls.DoesNotExist:
+            return Err(UserRegistrationStatus.POLL_NOT_FOUND)
+        except _api.voters.VoterLimitReached:
+            return Err(UserRegistrationStatus.VOTER_LIMIT_REACHED)
 
-            # print('NUM_VOTES', poll.num_voters, poll.max_voters)
-            voter_limit_reached = (poll.num_active_voters >= poll.max_voters)
-            if ignore_voter_limit:
-                voter_limit_reached = False
-
-            with db.atomic() as txn:
-                # registers a voter by their user_id
-                poll_voter, voter_row_created = PollVoters.build_from_fields(
-                    user_id=user_id, poll_id=poll_id
-                ).get_or_create()
-
-                if voter_limit_reached and voter_row_created:
-                    txn.rollback()
-                    return Err(UserRegistrationStatus.VOTER_LIMIT_REACHED)
-
-            if voter_row_created and not from_whitelist:
-                # increment number of registered voters
-                # if PollVoters entry was created
-                Polls.update({
-                    Polls.num_voters: Polls.num_voters + 1
-                }).where(
-                    Polls.id == poll_id
-                ).execute()
-
-            return Ok((poll_voter, voter_row_created))
+        return Ok((poll_voter, voter_row_created))
 
     @staticmethod
     def check_has_voted(poll_id: int, user_id: UserID) -> bool:
-        return PollVoters.build_from_fields(
-            user_id=user_id, poll_id=poll_id, voted=True
-        ).safe_get().is_ok()
+        return _api.voters.poll_has_voted(poll_id, user_id)
 
     @classmethod
     def get_poll_message(
@@ -601,7 +573,11 @@ class PollService(object):
 
         if chat_id is not None:
             assert isinstance(chat_id, int)
-            chat_whitelisted = ChatWhitelist.is_whitelisted(poll_id, chat_id)
+            chat_whitelisted = (
+                _api.whitelists.chat_whitelist_is_whitelisted(
+                    poll_id, chat_id
+                )
+            )
 
         has_poll_access = chat_whitelisted or cls.has_access_to_poll_id(
             poll_id, user_id, username=username
@@ -614,10 +590,8 @@ class PollService(object):
 
     @classmethod
     def unverified_read_poll_info(cls, poll_id: int) -> PollInfo:
-        poll_metadata = Polls.read_poll_metadata(poll_id)
-        poll_option_rows = PollOptions.select().where(
-            PollOptions.poll == poll_id
-        ).order_by(PollOptions.option_number)
+        poll_metadata = _api.polls.poll_read_poll_metadata(poll_id)
+        poll_option_rows = _api.options.poll_options_for_poll(poll_id)
 
         poll_options = [
             poll_option.option_name for poll_option in poll_option_rows
@@ -635,9 +609,8 @@ class PollService(object):
     def get_poll_closed(poll_id: int) -> Result[int, MessageBuilder]:
         error_message = MessageBuilder()
 
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             error_message.add(f'poll {poll_id} does not exist')
             return Err(error_message)
 
@@ -650,14 +623,12 @@ class PollService(object):
     @classmethod
     def get_poll_as_owner(
         cls, poll_id: int, user_id: UserID
-    ) -> Result[Polls, None]:
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+    ) -> Result[PollRow, None]:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             return Err(None)
 
-        creator_id = poll.creator.id
-        if creator_id == user_id:
+        if poll.creator_id == user_id:
             return Ok(poll)
         else:
             return Err(None)
@@ -669,9 +640,8 @@ class PollService(object):
         """
         returns whether the user is a member or creator of the poll
         """
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             return False
 
         return cls.has_access_to_poll(
@@ -680,15 +650,15 @@ class PollService(object):
 
     @classmethod
     def has_access_to_poll(
-        cls, poll: Polls, user_id: UserID, username: Optional[str]
+        cls, poll: PollRow, user_id: UserID, username: Optional[str]
     ) -> bool:
         poll_id = poll.id
-        creator_id = poll.creator.id
+        creator_id = poll.creator_id
         assert isinstance(creator_id, int)
 
         if creator_id == user_id:
             return True
-        if PollVoters.is_poll_voter(poll_id, user_id):
+        if _api.voters.poll_voter_is_voter(poll_id, user_id):
             return True
 
         if username is not None:
@@ -704,7 +674,7 @@ class PollService(object):
     @staticmethod
     def resolve_username_to_user_tele_ids(username: str) -> List[int]:
         try:
-            matching_users = Users.select().where(Users.username == username)
+            matching_users = _api.users.user_select_by_username(username)
         except Users.DoesNotExist:
             return []
 
@@ -714,27 +684,21 @@ class PollService(object):
     @staticmethod
     def get_whitelist_entry(
         poll_id: int, user_id: UserID, username: str
-    ) -> Result[UsernameWhitelist, UserRegistrationStatus]:
+    ) -> Result[UsernameWhitelistRow, UserRegistrationStatus]:
         assert isinstance(poll_id, int)
         assert isinstance(user_id, int)
         assert isinstance(username, str)
 
-        query = UsernameWhitelist.select().where(
-            (UsernameWhitelist.username == username) &
-            (UsernameWhitelist.poll == poll_id)
+        whitelist_entry = _api.whitelists.username_whitelist_get(
+            poll_id, username
         )
-
-        if not query.exists():
-            # error_message = MessageBuilder()
-            # error_message.add(f"You're not a voter of poll {poll_id}")
+        if whitelist_entry is None:
             return Err(UserRegistrationStatus.NOT_WHITELISTED)
 
-        whitelist_entry: UsernameWhitelist = query.get()
-        whitelisted_user: Users = whitelist_entry.user
-        # increment number of registered voters
+        whitelisted_user_id = whitelist_entry.user_id
         whitelist_inapplicable = (
-            (whitelisted_user is not None) and
-            (whitelisted_user.id != user_id)
+            (whitelisted_user_id is not None) and
+            (whitelisted_user_id != user_id)
         )
 
         if whitelist_inapplicable:
@@ -744,32 +708,23 @@ class PollService(object):
 
     @classmethod
     def _whitelist_username_for_poll(
-        cls, poll: Polls, target_username: str
+        cls, poll: PollRow, target_username: str
     ) -> Result[None, Exception]:
         poll_id = poll.id
 
-        with db.atomic():
-            whitelist_entry = UsernameWhitelist.build_from_fields(
-                poll_id=poll_id, username=target_username
-            ).safe_get()
+        whitelist_entry = _api.whitelists.username_whitelist_get(
+            poll_id, target_username
+        )
+        if whitelist_entry is not None:
+            return Err(ValueError(f'{target_username} already whitelisted'))
+        if poll.max_voters <= poll.num_active_voters:
+            return Err(ValueError("Maximum number of voters reached"))
 
-            if whitelist_entry.is_ok():
-                # TODO: move await out of atomic block
-                return Err(ValueError(
-                    f'{target_username} already whitelisted'
-                ))
-            if poll.max_voters <= poll.num_active_voters:
-                # TODO: move await out of atomic block
-                return Err(ValueError(
-                    "Maximum number of voters reached"
-                ))
-
-            UsernameWhitelist.build_from_fields(
-                poll_id=poll_id, username=target_username
-            ).insert().execute()
-
-            poll.num_voters += 1
-            poll.save()
+        _api.whitelists.username_whitelist_batch_insert(
+            poll_id, [(target_username, None)]
+        )
+        # whitelisted voters count towards the poll's voter total
+        _api.polls.poll_bump_num_voters(poll_id)
 
         return Ok(None)
 
@@ -1043,9 +998,8 @@ class PollService(object):
         if validate_result.is_err():
             return Err(validate_result.unwrap_err())
 
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             error_message.add(f'Poll {poll_id} does not exist')
             return Err(error_message)
 
@@ -1054,7 +1008,7 @@ class PollService(object):
             return Err(error_message)
 
         try:
-            user = Users.build_from_fields(tele_id=user_tele_id).get()
+            user = _api.users.user_get_by_tele_id(user_tele_id)
         except Users.DoesNotExist:
             error_message.add(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return Err(error_message)
@@ -1071,7 +1025,6 @@ class PollService(object):
             return Err(error_message)
 
         poll_voter, newly_registered_voter = verify_result.unwrap()
-        print('verify_result', verify_result, poll_voter)
         vote_register_result = cls.__unsafe_register_vote(
             poll_id=poll_id, poll_voter_id=int(poll_voter.id),
             rankings=rankings
@@ -1103,9 +1056,7 @@ class PollService(object):
         :return Result[bool, MessageBuilder]:
         """
         error_message = MessageBuilder()
-        poll_option_rows = PollOptions.select().where(
-            PollOptions.poll == poll_id
-        ).order_by(PollOptions.option_number)
+        poll_option_rows = _api.options.poll_options_for_poll(poll_id)
 
         # map poll option ranking numbers to option ids
         option_rank_to_ids: Dict[int, int] = {}
@@ -1113,7 +1064,8 @@ class PollService(object):
             option_no = poll_option_row.option_number
             option_rank_to_ids[option_no] = poll_option_row.id
 
-        vote_rankings: List[Dict[str, Any]] = []
+        # `(option_id, special_value, ranking)` rows for the api layer
+        vote_rankings: List[Tuple[Optional[int], Optional[int], int]] = []
 
         for ranking, option_no in enumerate(rankings):
             assert isinstance(option_no, int)
@@ -1143,35 +1095,17 @@ class PollService(object):
                 isinstance(poll_option_id, int) or
                 isinstance(special_vote_val, int)
             )
-            vote_ranking_row = cls.kwargify(
-                poll_voter_id=poll_voter_id,
-                option_id=poll_option_id, special_value=special_vote_val,
-                ranking=ranking
+            vote_rankings.append(
+                (poll_option_id, special_vote_val, ranking)
             )
 
-            vote_rankings.append(vote_ranking_row)
-
         assert len(vote_rankings) > 0
-        # clear previous vote by the same user on the same poll
-        delete_vote_query = VoteRankings.delete().where(
-            VoteRankings.poll_voter == poll_voter_id
+        # clear the previous vote, insert the new rankings, and on a first
+        # vote mark the voter and bump the poll's vote counter -- one
+        # transaction inside the api layer
+        is_first_vote = _api.vote_rows.vote_cast(
+            poll_id, poll_voter_id, vote_rankings
         )
-
-        with db.atomic():
-            num_rows_deleted = delete_vote_query.execute()
-            # whether the user cast a vote for this poll for the first time
-            is_first_vote = num_rows_deleted == 0
-            VoteRankings.insert_many(vote_rankings).execute()
-
-            if is_first_vote:
-                # declare that the voter has cast a vote
-                PollVoters.update(voted=True).where(
-                    PollVoters.id == poll_voter_id
-                ).execute()
-                # increment record for number of votes cast for poll
-                Polls.update(num_votes=Polls.num_votes+1).where(
-                    Polls.id == poll_id
-                ).execute()
 
         return Ok(is_first_vote)
 

@@ -35,6 +35,25 @@ pub fn callback_get(
     )
 }
 
+/// `CallbackContextState.build_from_fields(user_id=..., chat_id=...).safe_get()`
+///
+/// Looks the row up *without* filtering on `context_type` — the python
+/// `extract_chat_context` helper does exactly this to discover which context
+/// type the chat is in. Neither context table has a unique key in the
+/// production schema, so this returns the first matching row.
+pub fn callback_get_for_chat(
+    conn: &mut MysqlConnection,
+    user_id: i64,
+    chat_id: i64,
+) -> Result<CallbackContextStateRow> {
+    crate::errors::not_found(
+    cb_tbl::table
+        .filter(cb_tbl::user_id.eq(user_id))
+        .filter(cb_tbl::chat_id.eq(chat_id))
+        .first::<CallbackContextStateRow>(conn)
+    )
+}
+
 /// `SerializableChatContext.save_state`:
 ///
 /// 1. delete any *other* context type for this (user, chat) in the same
@@ -96,6 +115,13 @@ pub fn callback_save_state(
     })
 }
 
+/// `context_state.delete()` — delete a callback context row by primary key
+/// (used when the stored `context_type` cannot be parsed).
+pub fn callback_delete_by_id(conn: &mut MysqlConnection, id: i64) -> Result<bool> {
+    let affected = diesel::delete(cb_tbl::table.find(id)).execute(conn)?;
+    Ok(affected > 0)
+}
+
 /// `SerializableChatContext.delete_context(user_id, chat_id)` →
 /// `bool` (False when there was no row to delete).
 pub fn callback_delete_context(
@@ -131,6 +157,20 @@ pub fn message_get(
         .filter(msg_tbl::user_id.eq(user_id))
         .filter(msg_tbl::message_id.eq(message_id))
         .filter(msg_tbl::context_type.eq(context_type.as_db_str()))
+        .first::<MessageContextStateRow>(conn)
+    )
+}
+
+/// `MessageContextState.build_from_fields(user_id=..., message_id=...).safe_get()`
+pub fn message_get_for_message(
+    conn: &mut MysqlConnection,
+    user_id: i64,
+    message_id: i64,
+) -> Result<MessageContextStateRow> {
+    crate::errors::not_found(
+    msg_tbl::table
+        .filter(msg_tbl::user_id.eq(user_id))
+        .filter(msg_tbl::message_id.eq(message_id))
         .first::<MessageContextStateRow>(conn)
     )
 }
@@ -179,6 +219,12 @@ pub fn message_save_state(
             .execute(tx)?;
         Ok(message_get(tx, user_id, message_id, context_type)?)
     })
+}
+
+/// `context_state.delete()` — delete a message context row by primary key.
+pub fn message_delete_by_id(conn: &mut MysqlConnection, id: i64) -> Result<bool> {
+    let affected = diesel::delete(msg_tbl::table.find(id)).execute(conn)?;
+    Ok(affected > 0)
 }
 
 /// `SerializableMessageContext.delete_context(user_id, message_id)` → `bool`

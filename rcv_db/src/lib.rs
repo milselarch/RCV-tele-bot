@@ -9,6 +9,7 @@
 //! | python module                        | rust module                        |
 //! |--------------------------------------|------------------------------------|
 //! | `database/setup.py` (`initialize_db`, `db.atomic()`) | `connection`     |
+//! | peewee `Proxy` reconnect behaviour    | `pool` (`r2d2`)                    |
 //! | `database/users.py`                  | `users`                            |
 //! | `database/payments.py`               | `payments`                         |
 //! | `database/callback_context_state.py` | `contexts`                         |
@@ -30,13 +31,13 @@
 //! use rcv_db::prelude::*;
 //!
 //! # fn main() -> Result<()> {
-//! // `host[:port]`, user, password, database — user/password/db are
-//! // percent-encoded for you.
-//! let mut conn = connect("127.0.0.1:3306", "rcv_user", "hunter2", "rcv_test")?;
+//! // host, port, user, password, database — user/password/db are
+//! // percent-encoded for you, and the port is explicit.
+//! let mut conn = connect("127.0.0.1", 3306, "rcv_user", "hunter2", "rcv_test")?;
 //! // or from a DSN:
 //! // let mut conn = connect_url("mysql://rcv_user:hunter2@127.0.0.1:3306/rcv_test")?;
 //!
-//! let (user, created) = users::get_or_create_by_tele_id(&mut conn, 123)?;
+//! let (user, created) = users::get_or_create_by_tele_id(&mut conn, 123, Some("alice".into()))?;
 //! let poll = polls::create(&mut conn, &NewPoll::new(
 //!     "Best pizza topping?",
 //!     user.id,
@@ -49,7 +50,12 @@
 //! ```
 //!
 //! Errors that the python code reports as `DoesNotExist` map to
-//! [`errors::DbError::NotFound`].
+//! [`errors::DbError::NotFound`]; anything else is propagated, except that a
+//! failure to reach the server is [`errors::DbError::Connection`] and reports
+//! itself as retryable via `DbError::is_retryable()`.
+//!
+//! Timestamps are UTC everywhere (see [`connection::now`]): the python backend
+//! must also write UTC to these tables.
 
 pub mod connection;
 pub mod constants;
@@ -58,6 +64,7 @@ pub mod errors;
 pub mod models;
 pub mod payments;
 pub mod polls;
+pub mod pool;
 pub mod sql;
 pub mod schema;
 pub mod types;
@@ -65,8 +72,14 @@ pub mod users;
 pub mod vote_rows;
 pub mod whitelists;
 
+/// Re-exported so downstream crates (e.g. the pyo3 bridge) can name the
+/// connection type without depending on diesel directly.
+pub use diesel::MysqlConnection;
+
 pub mod prelude {
-    pub use crate::connection::{atomic, connect, connect_url, now};
+    pub use crate::connection::{
+        atomic, connect, connect_url, now, ConnectionHandle, DEFAULT_PORT,
+    };
     pub use crate::contexts as context_state;
     pub use crate::errors::DbError;
     pub use crate::{Result, Result as DbResult};
@@ -75,7 +88,8 @@ pub mod prelude {
 
     /// Module access for the operational fns (mirrors the python
     /// `import database as db` style).
-    pub use crate::{contexts, payments, polls, sql, users, vote_rows, whitelists};
+    pub use crate::{contexts, payments, polls, pool, sql, users, vote_rows, whitelists};
+    pub use crate::pool::{DbPool, PoolConfig, PooledConn};
 }
 
 pub use errors::DbError;

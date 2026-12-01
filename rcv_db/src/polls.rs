@@ -110,6 +110,8 @@ pub fn update(
     if *update == PollUpdate::default() {
         return Ok(not_found(p::table.find(poll_id).first::<Poll>(conn))?);
     }
+    // diesel connects with CLIENT_FOUND_ROWS (`mysql/connection/url.rs`), so
+    // this is *matched* rows: 0 means "no such row", not "no column changed".
     let n = diesel::update(p::table.find(poll_id)).set(update).execute(conn)?;
     if n == 0 {
         return Err(DbError::NotFound);
@@ -197,3 +199,12 @@ pub fn delete_owned(
     .execute(conn)?)
 }
 
+
+/// Delete a poll row by id, **without** an ownership check.
+///
+/// This is the admin path (`bot.py`'s `/delete_poll`). Child rows cascade via
+/// the FKs. Callers must authorise separately; ownership-scoped deletion is
+/// [`delete_owned`].
+pub fn delete(conn: &mut MysqlConnection, poll_id: i32) -> Result<usize, DbError> {
+    Ok(diesel::delete(p::table.filter(p::id.eq(poll_id))).execute(conn)?)
+}

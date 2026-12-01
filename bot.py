@@ -9,7 +9,6 @@ import telegram
 import asyncio
 import re
 
-from peewee import JOIN
 from result import Ok, Result, Err
 
 from handlers.inline_keyboard_handlers import InlineKeyboardHandlers
@@ -29,7 +28,7 @@ from py_rcv import PyEliminationStrategies
 from tele_helpers import ModifiedTeleUpdate
 from helpers.special_votes import SpecialVotes
 from bot_middleware import track_errors, admin_only
-from database.database import UserID, CallbackContextState
+from database.database import UserID
 from database.db_helpers import EmptyField, Empty
 from handlers.chat_context_handlers import (
     ClosePollContextHandler, ContextHandlers
@@ -43,7 +42,7 @@ from telegram.ext import (
     ContextTypes, filters, CallbackContext, Application
 )
 from typing import (
-    List, Dict, Optional, Sequence, Iterable
+    List, Dict, Optional, Sequence
 )
 
 from helpers.strings import (
@@ -54,11 +53,8 @@ from helpers.chat_contexts import (
     VoteChatContext, PaySupportChatContext, ClosePollChatContext,
     EditPollTitleChatContext
 )
-from database import (
-    Users, Polls, PollVoters, UsernameWhitelist,
-    PollOptions, VoteRankings, db, ChatWhitelist, PollWinners,
-    MessageContextState, Payments
-)
+from database import Users
+from database import api as _api
 from poll_service import PollService, UserRegistrationStatus, CallbackCommands
 from tele_helpers import TelegramHelpers
 
@@ -112,10 +108,9 @@ class RankedChoiceBot(PollService):
     @classmethod
     async def _call_polling_tasks_once(cls):
         print(f'CALLING_CLEANUP @ {datetime.now()}')
-        Users.prune_deleted_users(logger)
-        CallbackContextState.prune_expired_contexts()
-        MessageContextState.prune_expired_contexts()
-        Payments.prune_expired()
+        _api.users.user_prune_deleted_users(logger)
+        _api.misc.prune_expired_contexts()
+        _api.misc.prune_expired_payments()
 
     def start_bot(self):
         assert self.bot is None
@@ -384,11 +379,7 @@ class RankedChoiceBot(PollService):
 
     @staticmethod
     def is_whitelisted_chat(poll_id: int, chat_id: int):
-        query = ChatWhitelist.select().where(
-            (ChatWhitelist.chat_id == chat_id) &
-            (ChatWhitelist.poll == poll_id)
-        )
-        return query.exists()
+        return _api.whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id)
 
     @staticmethod
     async def user_details_handler(update: ModifiedTeleUpdate, *_):
@@ -425,7 +416,7 @@ class RankedChoiceBot(PollService):
 
         user_id = user.get_user_id()
         poll_id = extract_poll_id_result.unwrap()
-        is_voter = PollVoters.is_poll_voter(
+        is_voter = _api.voters.poll_voter_is_voter(
             poll_id=poll_id, user_id=user_id
         )
 
@@ -501,7 +492,9 @@ class RankedChoiceBot(PollService):
 
         # initiate interactive poll creation context here
         if raw_poll_creation_args == '':
-            num_user_created_polls = Polls.count_polls_created(user_id)
+            num_user_created_polls = _api.polls.poll_count_polls_created(
+                user_id
+            )
             subscription_tier_res = user_entry.get_subscription_tier()
             if subscription_tier_res.is_err():
                 return await message.reply_text(READ_SUBSCRIPTION_TIER_FAILED)
@@ -606,22 +599,21 @@ class RankedChoiceBot(PollService):
         target_user_tele_id = int(capture_groups[1])
 
         try:
-            target_user = Users.build_from_fields(
-                tele_id=target_user_tele_id
-            ).get()
+            target_user = _api.users.user_get_by_tele_id(
+                target_user_tele_id
+            )
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             await message.reply_text(f'poll {poll_id} does not exist')
             return False
 
         target_user_id = target_user.get_user_id()
         current_user_id = update.user.get_user_id()
-        creator_id: UserID = poll.get_creator().get_user_id()
+        creator_id: UserID = poll.creator_id
         if creator_id != current_user_id:
             await message.reply_text(
                 'only poll creator is allowed to whitelist chats '
@@ -629,12 +621,9 @@ class RankedChoiceBot(PollService):
             )
             return False
 
-        try:
-            PollVoters.get(poll_id=poll_id, user_id=target_user_id)
+        if _api.voters.poll_voter_is_voter(poll_id, target_user_id):
             await message.reply_text(f'User #{target_user_id} already registered')
             return False
-        except PollVoters.DoesNotExist:
-            pass
 
         register_result = self.register_user_id(
             poll_id=poll_id, user_id=target_user_id,
@@ -665,7 +654,7 @@ class RankedChoiceBot(PollService):
         user_tele_id = tele_user.id
 
         try:
-            user = Users.build_from_fields(tele_id=user_tele_id).get()
+            user = _api.users.user_get_by_tele_id(user_tele_id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
@@ -686,9 +675,7 @@ class RankedChoiceBot(PollService):
             return False
 
         # get poll options in ascending order
-        poll_option_rows = PollOptions.select().where(
-            PollOptions.poll == poll_id
-        ).order_by(PollOptions.option_number)
+        poll_option_rows = _api.options.poll_options_for_poll(poll_id)
 
         # map poll option ids to their option ranking numbers
         # (option number is the position of the option in the poll)
@@ -698,24 +685,9 @@ class RankedChoiceBot(PollService):
                 poll_option_row.option_number
             )
 
-        relevant_voters = PollVoters.select(PollVoters.id).where(
-            PollVoters.poll == poll_id
-        )
-        # TODO: is this or the join query faster?
-        vote_rows = VoteRankings.select().where(
-            VoteRankings.poll_voter.in_(relevant_voters)
-        ).order_by(
-            VoteRankings.option, VoteRankings.ranking
-        )
-        """
-        vote_rows = VoteRankings.select().join(
-            PollVoters, on=(PollVoters.id == VoteRankings.poll_voter_id)
-        ).where(
-            PollVoters.poll_id == poll_id
-        ).order_by(
-            VoteRankings.option_id, VoteRankings.ranking
-        )
-        """
+        # every ranking row of every voter of this poll, ordered by
+        # (voter, ranking) — the grouping below is order-independent
+        vote_rows = _api.vote_rows.vote_rankings_for_poll(poll_id)
 
         vote_sequence_map: Dict[int, Dict[int, int]] = {}
         for vote_row in vote_rows:
@@ -728,19 +700,19 @@ class RankedChoiceBot(PollService):
             or either of the <abstain> or <withhold> special votes
             (which are represented as negative numbers -1 and -2)
             """
-            voter_id: int = vote_row.poll_voter.id
+            voter_id: int = vote_row.poll_voter_id
             assert isinstance(voter_id, int)
 
             if voter_id not in vote_sequence_map:
                 vote_sequence_map[voter_id] = {}
 
-            option_id_row = vote_row.option
+            option_id = vote_row.option_id
 
-            if option_id_row is None:
+            if option_id is None:
                 vote_value = vote_row.special_value
                 assert vote_value < 0
             else:
-                vote_value = option_id_row.id
+                vote_value = option_id
                 assert vote_value > 0
 
             ranking = int(vote_row.ranking)
@@ -794,14 +766,9 @@ class RankedChoiceBot(PollService):
 
         poll_id = extract_result.unwrap()
 
-        with db.atomic():
-            PollWinners.delete().where(
-                PollWinners.poll == poll_id
-            ).execute()
-            # remove the cached result for the poll winner
-            Polls.update({Polls.closed: closed}).where(
-                Polls.id == poll_id
-            ).execute()
+        # flips `closed` and drops the cached winner in one transaction:
+        # a reopened poll must not serve a stale tally
+        _api.polls.poll_set_poll_status(poll_id, closed)
 
         return await message.reply_text(
             f'poll {poll_id} has been unclosed'
@@ -865,9 +832,9 @@ class RankedChoiceBot(PollService):
         assert len(username) >= 1
 
         if not force:
-            user, created = Users.build_from_fields(
-                tele_id=tele_id, username=username
-            ).get_or_create()
+            user, created = _api.users.user_get_or_create(
+                tele_id, username=username
+            )
 
             if created:
                 return await message.reply_text(
@@ -880,12 +847,7 @@ class RankedChoiceBot(PollService):
                     'override existing entry'
                 )
         else:
-            Users.build_from_fields(
-                tele_id=tele_id, username=username
-            ).insert().on_conflict(
-                preserve=[Users.tele_id],
-                update={Users.username: username}
-            ).execute()
+            _api.users.user_upsert_username(tele_id, username)
 
             return await message.reply_text(
                 f'User with tele_id {tele_id} and username '
@@ -909,7 +871,7 @@ class RankedChoiceBot(PollService):
             await message.reply_text("username not found")
             return False
 
-        matching_users = Users.select().where(Users.username == username)
+        matching_users = _api.users.user_select_by_username(username)
         user_tele_ids = [user.tele_id for user in matching_users]
         return await message.reply_text(textwrap.dedent(f"""
             matching user_tele_ids for username [{username}]:
@@ -949,9 +911,9 @@ class RankedChoiceBot(PollService):
         assert len(username) >= 1
 
         if not force:
-            user, created = Users.build_from_fields(
-                tele_id=tele_id, username=username
-            ).get_or_create()
+            user, created = _api.users.user_get_or_create(
+                tele_id, username=username
+            )
 
             if created:
                 return await message.reply_text(
@@ -964,13 +926,7 @@ class RankedChoiceBot(PollService):
                     'override existing entry'
                 )
         else:
-            # TODO: check if update on insert conflict works with MySQL
-            Users.build_from_fields(
-                tele_id=tele_id, username=username
-            ).insert().on_conflict(
-                preserve=[Users.id],
-                update={Users.username: username}
-            ).execute()
+            _api.users.user_upsert_username(tele_id, username)
 
             return await message.reply_text(
                 f'User with user_id {tele_id} and username '
@@ -1013,12 +969,12 @@ class RankedChoiceBot(PollService):
         assert isinstance(user_tele_id, int)
 
         try:
-            user = Users.build_from_fields(tele_id=user_tele_id).get()
+            user = _api.users.user_get_by_tele_id(user_tele_id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
-        polls = user.get_owned_polls()
+        polls = _api.polls.poll_owned_polls(user.id)
         poll_descriptions = []
 
         if len(polls) == 0:
@@ -1119,7 +1075,7 @@ class RankedChoiceBot(PollService):
             # only poll_id is specified, poll_id is invalid
             return await message.reply_text(invalid_format_text)
 
-        poll_res = Polls.get_as_creator(poll_id, user_id)
+        poll_res = _api.polls.poll_get_as_creator(poll_id, user_id)
         if poll_res.is_err():
             return await message.reply_text(
                 "You're not the creator of this poll"
@@ -1143,8 +1099,7 @@ class RankedChoiceBot(PollService):
             )
         else:
             prev_title = poll.desc
-            poll.desc = new_title
-            poll.save()
+            _api.polls.poll_update(poll_id, desc=new_title)
 
             return await message.reply_text(
                 strings.build_poll_title_edit_message(prev_title, new_title)
@@ -1226,8 +1181,7 @@ class RankedChoiceBot(PollService):
                 f"{strategy.to_stub_string()}"
             )
 
-        poll.vote_algorithm = strategy.to_int()
-        poll.save()
+        _api.polls.poll_update(poll_id, vote_algorithm=strategy.to_int())
 
         return await message.reply_text(
             f"Poll #{poll_id} voting algorithm updated from "
@@ -1257,7 +1211,7 @@ class RankedChoiceBot(PollService):
 
         poll_id = int(raw_poll_id)
         user_id = update.user.get_user_id()
-        poll_res = Polls.get_as_creator(poll_id, user_id)
+        poll_res = _api.polls.poll_get_as_creator(poll_id, user_id)
         if poll_res.is_err():
             return await message.reply_text(
                 "You're not the creator of this poll"
@@ -1331,10 +1285,9 @@ class RankedChoiceBot(PollService):
                 username, raw_tele_id = username.split('#')
                 tele_id = int(raw_tele_id)
 
-            user_query = Users.build_from_fields(
+            matching_users = _api.users.user_select(
                 tele_id=tele_id, username=username
             )
-            matching_users = user_query.select()
 
             if len(matching_users) > 1:
                 user_tele_ids = [
@@ -1353,7 +1306,9 @@ class RankedChoiceBot(PollService):
                     return False
                 else:
                     # create user entry if username and tele_id are specified
-                    user_db_entry, _ = user_query.get_or_create()
+                    user_db_entry, _ = _api.users.user_get_or_create(
+                        tele_id, username=username
+                    )
             else:
                 assert len(matching_users) == 1
                 user_db_entry = matching_users[0]
@@ -1370,7 +1325,7 @@ class RankedChoiceBot(PollService):
             user_tele_id = int(raw_tele_id)
 
             try:
-                user = Users.build_from_fields(tele_id=user_tele_id).get()
+                user = _api.users.user_get_by_tele_id(user_tele_id)
             except Users.DoesNotExist:
                 await message.reply_text(f'invalid user id: {user_tele_id}')
                 return False
@@ -1494,8 +1449,7 @@ class RankedChoiceBot(PollService):
             await message.reply_text(f'invalid poll ID: {raw_command_args}')
             return False
 
-        poll_query = (Polls.id == poll_id) & (Polls.creator == user_id)
-        poll = Polls.get_or_none(poll_query)
+        poll = _api.polls.poll_get_or_none_by_creator(poll_id, user_id)
         delete_comment = f"Poll #{poll_id} user#{user_id} tele#{user_tele_id}"
 
         if poll is None:
@@ -1503,7 +1457,7 @@ class RankedChoiceBot(PollService):
             return False
         elif force_delete:
             logger.warning(f"Deleting {delete_comment}")
-            Polls.delete().where(poll_query).execute()
+            _api.polls.poll_delete_owned(poll_id, user_id)
             logger.warning(f"Deleted {delete_comment}")
             await message.reply_text(f'Poll #{poll_id} ({poll.desc}) deleted')
             return True
@@ -1560,9 +1514,8 @@ class RankedChoiceBot(PollService):
             f"Scheduling deleting user#{user_id} tele#{tele_user_id}"
         )
         try:
-            with db.atomic():
-                user.deleted_at = datetime.now()  # mark as deleted
-                user.save()
+            # mark as deleted (single UPDATE, no read-then-write window)
+            _api.users.user_soft_delete(user.get_user_id(), datetime.now())
         except Exception as e:
             await update.message.reply_text(
                 'Unexpected error occurred during account deletion'
@@ -1606,7 +1559,7 @@ class RankedChoiceBot(PollService):
         user_tele_id = tele_user.id
 
         try:
-            user = Users.build_from_fields(tele_id=user_tele_id).get()
+            user = _api.users.user_get_by_tele_id(user_tele_id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
@@ -1627,12 +1580,9 @@ class RankedChoiceBot(PollService):
             return False
 
         vote_count = read_vote_count_result.unwrap()
-        poll_voters: Iterable[PollVoters] = PollVoters.select().join(
-            Users, on=(PollVoters.user == Users.id),
-            join_type=JOIN.LEFT_OUTER
-        ).where(
-            PollVoters.poll == poll_id
-        )
+        # registrations joined to their accounts; the user is None when the
+        # account was deleted while the poll was closed
+        poll_voters = _api.voters.poll_voters_with_users(poll_id)
 
         if vote_count >= constants.MAX_DISPLAY_VOTE_COUNT:
             await message.reply_text(
@@ -1644,11 +1594,16 @@ class RankedChoiceBot(PollService):
         voted_usernames, not_voted_usernames = [], []
         recorded_user_ids: set[int] = set()
 
-        for voter in poll_voters:
-            # TODO: check if user has been deleted
-            username: Optional[str] = voter.user.username
-            voter_user = voter.get_voter_user()
-            user_tele_id = voter_user.get_tele_id()
+        for voter, voter_user in poll_voters:
+            if voter_user is None:
+                # account deleted after the poll closed: the registration
+                # survives (and keeps its vote), but there is no telegram
+                # user left to name
+                not_voted_usernames.append(f'deleted user ({voter.id})')
+                continue
+
+            username: Optional[str] = voter_user.username
+            user_tele_id = voter_user.tele_id
             recorded_user_ids.add(user_tele_id)
 
             if username is None:
@@ -1661,19 +1616,29 @@ class RankedChoiceBot(PollService):
             else:
                 not_voted_usernames.append(display_name)
 
-        whitelisted_usernames = UsernameWhitelist.select().where(
-            UsernameWhitelist.poll == poll_id
+        whitelisted_usernames = (
+            _api.whitelists.username_whitelist_rows_for_poll(poll_id)
         )
 
         for whitelist_entry in whitelisted_usernames:
-            optional_user = whitelist_entry.user
             username: str = whitelist_entry.username
+            whitelisted_user_id = whitelist_entry.user_id
 
-            if optional_user is not None:
-                user_tele_id = whitelist_entry.user.get_tele_id()
-                if user_tele_id not in recorded_user_ids:
-                    not_voted_usernames.append(username)
-            else:
+            if whitelisted_user_id is None:
+                not_voted_usernames.append(username)
+                continue
+
+            # a claimed entry is only listed when its user is not already
+            # accounted for as a registered voter
+            try:
+                whitelisted_user = _api.users.user_get_by_id(
+                    whitelisted_user_id
+                )
+            except Users.DoesNotExist:
+                not_voted_usernames.append(username)
+                continue
+
+            if whitelisted_user.tele_id not in recorded_user_ids:
                 not_voted_usernames.append(username)
 
         return await message.reply_text(textwrap.dedent(f"""
@@ -1715,7 +1680,7 @@ class RankedChoiceBot(PollService):
         user_tele_id = tele_user.id
 
         try:
-            user = Users.build_from_fields(tele_id=user_tele_id).get()
+            user = _api.users.user_get_by_tele_id(user_tele_id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
@@ -1786,14 +1751,11 @@ class RankedChoiceBot(PollService):
         target_tele_user_id = int(capture_groups[0])
         payment_ref_id = capture_groups[1]
         bot = self.get_bot()
-        payment_res = Payments.build_from_fields(
-            telegram_payment_charge_id=payment_ref_id
-        ).safe_get()
+        payment = _api.payments.payment_get_by_charge_id(payment_ref_id)
 
-        if payment_res.is_err():
+        if payment is None:
             await message.reply_text(f'Payment db entry not found')
         else:
-            payment = payment_res.unwrap()
             if payment.refunded_at is not None:
                 await message.reply_text(f'Payment has already been refunded')
                 return False
@@ -1803,10 +1765,9 @@ class RankedChoiceBot(PollService):
             telegram_payment_charge_id=payment_ref_id
         )
         await message.reply_text(f'Payment refunded successfully')
-        if payment_res.is_ok():
-            payment = payment_res.unwrap()
-            payment.refunded_at = datetime.now()
-            payment.save()
+        _api.payments.payment_update(
+            payment.id, refunded_at=datetime.now()
+        )
 
         return None
 

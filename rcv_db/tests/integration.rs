@@ -11,6 +11,7 @@
 mod support;
 
 use chrono::Duration;
+use diesel::prelude::*;
 use rcv_db::prelude::*;
 
 use support::{acquire, backdate, count_rows};
@@ -20,7 +21,7 @@ fn ts(offset_days: i64) -> chrono::NaiveDateTime {
 }
 
 fn user_with(conn: &mut diesel::mysql::MysqlConnection, tele_id: i64) -> i64 {
-    users::get_or_create_by_tele_id(conn, tele_id).unwrap().0.id
+    users::get_or_create_by_tele_id(conn, tele_id, None).unwrap().0.id
 }
 
 fn poll_with(conn: &mut diesel::mysql::MysqlConnection, creator: i64, closed: bool) -> i32 {
@@ -37,7 +38,7 @@ fn poll_with(conn: &mut diesel::mysql::MysqlConnection, creator: i64, closed: bo
 fn users_get_or_create_is_idempotent_and_supplies_strict_mode_defaults() {
     let (_g, mut conn) = acquire();
 
-    let (first, created) = users::get_or_create_by_tele_id(&mut conn, 1001).unwrap();
+    let (first, created) = users::get_or_create_by_tele_id(&mut conn, 1001, None).unwrap();
     assert!(created, "first get_or_create must report created");
     // `credits`/`subscription_tier` have no DB default: if the insert omitted
     // them this would have failed under STRICT_TRANS_TABLES.
@@ -46,7 +47,7 @@ fn users_get_or_create_is_idempotent_and_supplies_strict_mode_defaults() {
     assert_eq!(first.username, None);
     assert!(!first.is_deleted());
 
-    let (second, created) = users::get_or_create_by_tele_id(&mut conn, 1001).unwrap();
+    let (second, created) = users::get_or_create_by_tele_id(&mut conn, 1001, None).unwrap();
     assert!(!created, "second get_or_create must report existing");
     assert_eq!(first.id, second.id);
     assert_eq!(count_rows(&mut conn, "SELECT COUNT(*) AS n FROM users"), 1);
@@ -82,7 +83,7 @@ fn users_upsert_username_is_a_real_upsert() {
     assert_eq!(count_rows(&mut conn, "SELECT COUNT(*) AS n FROM users"), 1);
 
     // The username index is not unique, so this returns every match.
-    users::get_or_create_by_tele_id(&mut conn, 2002).unwrap();
+    users::get_or_create_by_tele_id(&mut conn, 2002, None).unwrap();
     users::upsert_username(&mut conn, 2002, "alice2").unwrap();
     let matches = users::select_by_username(&mut conn, "alice2").unwrap();
     assert_eq!(matches.len(), 2);
@@ -154,6 +155,22 @@ fn users_batch_insert_skips_duplicate_tele_ids() {
     let existing = users::get_by_tele_id(&mut conn, 4001).unwrap();
     assert_eq!(existing.username, None);
     assert_eq!(count_rows(&mut conn, "SELECT COUNT(*) AS n FROM users"), 2);
+}
+
+#[test]
+fn users_select_by_tele_ids_is_one_statement_and_skips_absent_ids() {
+    let (_g, mut conn) = acquire();
+    user_with(&mut conn, 4101);
+    user_with(&mut conn, 4102);
+    user_with(&mut conn, 4103);
+
+    let found = users::select_by_tele_ids(&mut conn, &[4102, 4103, 9999]).unwrap();
+    let mut tele_ids: Vec<i64> = found.iter().map(|u| u.tele_id).collect();
+    tele_ids.sort_unstable();
+    assert_eq!(tele_ids, vec![4102, 4103]);
+
+    // The empty case must not turn into `IN ()` (a SQL syntax error).
+    assert!(users::select_by_tele_ids(&mut conn, &[]).unwrap().is_empty());
 }
 
 #[test]
@@ -293,7 +310,10 @@ fn polls_set_poll_status_discards_a_stale_winner() {
     // otherwise a re-tally would serve the old result.
     let poll = polls::set_poll_status(&mut conn, poll_id, true).unwrap();
     assert!(poll.closed);
-    assert_eq!(vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap(), None);
+    assert!(
+        vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap_err().is_not_found(),
+        "clearing the winner must read back as \"not tallied\", not as a stored tie",
+    );
     assert_eq!(count_rows(&mut conn, &format!("SELECT COUNT(*) AS n FROM pollwinners WHERE poll_id = {poll_id}")), 0);
 
     assert!(polls::set_poll_status(&mut conn, 999_999, true).unwrap_err().is_not_found());
@@ -458,7 +478,10 @@ fn winner_storage_distinguishes_tie_from_not_computed() {
     let option = vote_rows::options_for_poll(&mut conn, poll_id).unwrap()[0].id;
 
     // No row yet: nothing computed.
-    assert_eq!(vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap(), None);
+    assert!(
+        vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap_err().is_not_found(),
+        "no winner row yet == cache miss",
+    );
 
     // Real winner.
     vote_rows::save_poll_winner(&mut conn, poll_id, Some(option)).unwrap();
@@ -483,10 +506,71 @@ fn winner_storage_distinguishes_tie_from_not_computed() {
     );
 
     vote_rows::delete_winner_for_poll(&mut conn, poll_id).unwrap();
-    assert_eq!(vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap(), None);
+    assert!(vote_rows::read_poll_winner_id(&mut conn, poll_id).unwrap_err().is_not_found());
 
     // A missing poll is an error, never conflated with "no winner".
     assert!(vote_rows::read_poll_winner_id(&mut conn, 999_999).unwrap_err().is_not_found());
+}
+
+#[test]
+fn register_voter_enforces_the_limit_and_counts_only_new_registrations() {
+    let (_g, mut conn) = acquire();
+    let owner = user_with(&mut conn, 7101);
+    let poll_id = poll_with(&mut conn, owner, false);
+    polls::update(
+        &mut conn,
+        poll_id,
+        &PollUpdate { max_voters: Some(2), ..Default::default() },
+    )
+    .unwrap();
+
+    // A brand-new registration under the limit bumps `num_voters` once.
+    let first = user_with(&mut conn, 7102);
+    let (voter, created) =
+        vote_rows::register_voter(&mut conn, poll_id, first, false, false).unwrap();
+    assert!(created);
+    assert_eq!(voter.poll_id, poll_id);
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 1);
+
+    // Re-registering the same user is a no-op, not a second vote slot.
+    let (_, created) =
+        vote_rows::register_voter(&mut conn, poll_id, first, false, false).unwrap();
+    assert!(!created);
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 1);
+
+    // The second user fills the poll...
+    let second = user_with(&mut conn, 7103);
+    vote_rows::register_voter(&mut conn, poll_id, second, false, false).unwrap();
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 2);
+
+    // ...so the third is refused, and the rollback leaves no row behind.
+    let third = user_with(&mut conn, 7104);
+    let err = vote_rows::register_voter(&mut conn, poll_id, third, false, false)
+        .unwrap_err();
+    assert!(matches!(err, DbError::VoterLimitReached));
+    assert!(vote_rows::poll_voter_get(&mut conn, poll_id, third).unwrap().is_none());
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 2);
+
+    // `from_whitelist` only changes the counting, not the limit: a whitelisted
+    // registration at the limit is still refused.
+    let fourth = user_with(&mut conn, 7105);
+    let err = vote_rows::register_voter(&mut conn, poll_id, fourth, false, true)
+        .unwrap_err();
+    assert!(matches!(err, DbError::VoterLimitReached));
+    assert!(vote_rows::poll_voter_get(&mut conn, poll_id, fourth).unwrap().is_none());
+
+    // An explicitly invited (`ignore_voter_limit`) whitelist registration gets
+    // through and leaves the counter alone: whitelist voters are counted when
+    // they are whitelisted, not when they register.
+    vote_rows::register_voter(&mut conn, poll_id, third, true, false).unwrap();
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 3);
+    vote_rows::register_voter(&mut conn, poll_id, fourth, true, true).unwrap();
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().num_voters, 3);
+
+    // A missing poll is reported as "not found", never as a limit problem.
+    assert!(vote_rows::register_voter(&mut conn, 999_999, fourth, false, false)
+        .unwrap_err()
+        .is_not_found());
 }
 
 // ===========================================================================
@@ -738,6 +822,73 @@ fn payments_prune_expired_only_removes_old_unpaid_receipts() {
 }
 
 #[test]
+fn apply_voter_increase_raises_the_limit_and_marks_the_receipt() {
+    let (_g, mut conn) = acquire();
+    let user_id = user_with(&mut conn, 10_301);
+    let poll = polls::create(
+        &mut conn,
+        &NewPoll::new("Which topping?", user_id, ts(0), ts(7)),
+    )
+    .unwrap();
+    assert_eq!(poll.max_voters, 10, "NewPoll default");
+
+    let receipt = payments::create(
+        &mut conn,
+        &NewPayment::new_with_charge(user_id, 250, "charge-increase", "{}"),
+    )
+    .unwrap();
+    assert!(!receipt.processed);
+
+    let applied = payments::apply_voter_increase(&mut conn, poll.id, receipt.id, 6).unwrap();
+    assert_eq!(applied.initial_max_voters, 10);
+    assert_eq!(applied.new_max_voters, 16);
+    assert!(applied.receipt.processed, "receipt must be marked processed");
+    assert_eq!(applied.receipt.id, receipt.id);
+    assert!(!applied.receipt.paid, "unrelated columns stay as they were");
+
+    // Both writes are durable, not just the returned structs.
+    assert_eq!(polls::get(&mut conn, poll.id).unwrap().max_voters, 16);
+    assert!(payments::get(&mut conn, receipt.id).unwrap().processed);
+
+    // A second increase stacks on top of the first.
+    let again = payments::apply_voter_increase(&mut conn, poll.id, receipt.id, 4).unwrap();
+    assert_eq!(again.initial_max_voters, 16);
+    assert_eq!(again.new_max_voters, 20);
+    assert_eq!(polls::get(&mut conn, poll.id).unwrap().max_voters, 20);
+}
+
+#[test]
+fn apply_voter_increase_rolls_back_when_either_write_fails() {
+    let (_g, mut conn) = acquire();
+    let user_id = user_with(&mut conn, 10_401);
+    let poll = polls::create(
+        &mut conn,
+        &NewPoll::new("Which topping?", user_id, ts(0), ts(7)),
+    )
+    .unwrap();
+    let receipt = payments::create(
+        &mut conn,
+        &NewPayment::new_with_charge(user_id, 100, "charge-rollback", "{}"),
+    )
+    .unwrap();
+
+    // Unknown payment: the `polls` update already ran, so it must be undone
+    // or the poll would grow a voter limit nobody paid for.
+    let err = payments::apply_voter_increase(&mut conn, poll.id, 999_999, 5).unwrap_err();
+    assert!(err.is_not_found(), "a missing receipt is NotFound, got {err:?}");
+    assert_eq!(
+        polls::get(&mut conn, poll.id).unwrap().max_voters,
+        10,
+        "the voter-limit bump must be rolled back with the failed receipt update"
+    );
+
+    // Unknown poll: the receipt must not be marked processed.
+    let err = payments::apply_voter_increase(&mut conn, 999_999, receipt.id, 5).unwrap_err();
+    assert!(err.is_not_found(), "a missing poll is NotFound, got {err:?}");
+    assert!(!payments::get(&mut conn, receipt.id).unwrap().processed);
+}
+
+#[test]
 fn support_tickets_default_to_unresolved() {
     let (_g, mut conn) = acquire();
 
@@ -984,4 +1135,174 @@ fn utf8mb4_content_round_trips() {
         users::select_by_username(&mut conn, "ünïcødé_ñame").unwrap().len(),
         1,
     );
+}
+
+// ===========================================================================
+// connection pooling (r2d2)
+// ===========================================================================
+
+/// Server-side thread id of a connection — lets a test tell a reused
+/// connection from a freshly opened one.
+fn connection_id(conn: &mut diesel::mysql::MysqlConnection) -> i64 {
+    #[derive(diesel::QueryableByName)]
+    struct Id {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        id: i64,
+    }
+    let row: Id = diesel::sql_query("SELECT CONNECTION_ID() AS id")
+        .get_result(conn)
+        .expect("CONNECTION_ID()");
+    row.id
+}
+
+fn ping(conn: &mut diesel::mysql::MysqlConnection) -> std::result::Result<(), diesel::result::Error> {
+    diesel::sql_query("SELECT 1").execute(conn).map(|_| ())
+}
+
+#[test]
+fn pool_reuses_idle_connections_and_replaces_killed_ones() {
+    let (_g, conn) = acquire();
+    drop(conn);
+
+    let pool = pool::pool_url_with(
+        &support::test_url(),
+        &pool::PoolConfig {
+            max_size: 2,
+            ..Default::default()
+        },
+    )
+    .expect("build pool");
+
+    // A returned connection is reused, not thrown away.
+    let victim_id = {
+        let mut a = pool::get(&pool).unwrap();
+        connection_id(&mut a)
+    };
+    {
+        let mut b = pool::get(&pool).unwrap();
+        assert_eq!(
+            connection_id(&mut b),
+            victim_id,
+            "an idle connection should be handed back out",
+        );
+    }
+
+    // Kill a checked-in connection from the server side, exactly what
+    // MariaDB's `wait_timeout` does to a long-idle client. The pool must not
+    // hand the corpse out: `test_on_check_out` pings and opens a replacement.
+    let mut victim = pool::get(&pool).unwrap();
+    assert_eq!(connection_id(&mut victim), victim_id);
+    {
+        let mut killer = pool::get(&pool).unwrap();
+        assert_ne!(connection_id(&mut killer), victim_id, "pool must grow past the held conn");
+        diesel::sql_query(format!("KILL CONNECTION {victim_id}"))
+            .execute(&mut killer)
+            .expect("KILL CONNECTION");
+    }
+    // The victim is dead now, so a bare connection would fail here — this is
+    // the failure the pool exists to hide.
+    assert!(ping(&mut victim).is_err(), "killed connection should be unusable");
+    drop(victim);
+
+    let mut fresh = pool::get(&pool).unwrap();
+    ping(&mut fresh).expect("pool must transparently replace a killed connection");
+    assert_ne!(
+        connection_id(&mut fresh),
+        victim_id,
+        "the dead connection must have been replaced, not reused",
+    );
+}
+
+#[test]
+fn pool_fails_at_build_time_when_the_server_is_unreachable() {
+    // Port 1 never has a MariaDB behind it, so `Pool::build` (which opens one
+    // connection eagerly) must fail here rather than on the first query.
+    // `build` retries until `connection_timeout`, hence the short timeout.
+    let cfg = pool::PoolConfig {
+        connection_timeout: std::time::Duration::from_millis(300),
+        ..Default::default()
+    };
+    match pool::pool_url_with("mysql://rcv:rcv@127.0.0.1:1/rcv_test", &cfg) {
+        Err(DbError::Pool(_)) => {}
+        Err(other) => panic!("unexpected error kind: {other:?}"),
+        Ok(_) => panic!("pool built against an unreachable server"),
+    }
+}
+
+#[test]
+fn pool_times_out_when_exhausted() {
+    let (_g, conn) = acquire();
+    drop(conn);
+
+    let pool = pool::pool_url_with(
+        &support::test_url(),
+        &pool::PoolConfig {
+            max_size: 1,
+            connection_timeout: std::time::Duration::from_millis(250),
+            ..Default::default()
+        },
+    )
+    .expect("build pool");
+
+    let _held = pool::get(&pool).unwrap();
+    match pool::get(&pool) {
+        Err(DbError::Pool(e)) => {
+            assert!(
+                e.to_string().contains("timed out"),
+                "unexpected pool error text: {e}",
+            );
+        }
+        Err(other) => panic!("an exhausted pool must report a pool error, got {other:?}"),
+        Ok(_) => panic!("a pool of max_size 1 handed out a second connection"),
+    }
+}
+
+#[test]
+fn pooled_connection_works_with_the_crate_functions() {
+    let (_g, conn) = acquire();
+    drop(conn);
+
+    let pool = pool::pool_url(&support::test_url()).expect("build pool");
+
+    // `&mut conn` coerces to `&mut MysqlConnection` for the free functions...
+    let mut conn = pool::get(&pool).unwrap();
+    let (user, created) = users::get_or_create_by_tele_id(&mut conn, 9_900_777, None).unwrap();
+    assert!(created);
+    let (same, created) = users::get_or_create_by_tele_id(&mut conn, 9_900_777, None).unwrap();
+    assert!(!created);
+    assert_eq!(same.id, user.id);
+
+    // ...and `atomic` accepts a pooled connection directly.
+    let poll_id = atomic(&mut conn, |tx| {
+        Ok(polls::create(tx, &NewPoll::new("Pooled?", user.id, ts(0), ts(3)))?.id)
+    })
+    .unwrap();
+    assert_eq!(polls::get(&mut conn, poll_id).unwrap().creator_id, user.id);
+}
+
+#[test]
+fn voters_with_users_left_joins_and_survives_a_deleted_account() {
+    let (_g, mut conn) = acquire();
+    let creator = user_with(&mut conn, 9_901_700);
+    let poll_id = poll_with(&mut conn, creator, true);
+
+    let keeper = user_with(&mut conn, 9_901_701);
+    let (kept, _) = vote_rows::poll_voter_get_or_create(&mut conn, poll_id, keeper).unwrap();
+    let gone = user_with(&mut conn, 9_901_702);
+    vote_rows::poll_voter_get_or_create(&mut conn, poll_id, gone).unwrap();
+
+    // closing + deleting the account nulls `user_id` instead of removing the row
+    let doomed = users::get_by_tele_id(&mut conn, 9_901_702).unwrap();
+    users::delete_account(&mut conn, &doomed).unwrap();
+
+    let rows = vote_rows::voters_with_users_for_poll(&mut conn, poll_id).unwrap();
+    assert_eq!(rows.len(), 2, "the closed-poll registration must be kept");
+    assert_eq!(rows[0].voter.id, kept.id);
+    assert_eq!(
+        rows[0].user.as_ref().map(|u| u.tele_id),
+        Some(9_901_701),
+        "the live account is joined in"
+    );
+    assert_eq!(rows[1].voter.user_id, None, "unlinked, not deleted");
+    assert!(rows[1].user.is_none(), "LEFT JOIN must not drop the row");
 }

@@ -6,7 +6,7 @@ use crate::connection::atomic;
 use crate::errors::{not_found, DbError};
 use crate::models::{
     NewPollOption, NewPollVoter, NewVoteRanking, NewPollWinner,
-    PollOption, PollVoter, PollWinner, VoteRanking,
+    Poll, PollOption, PollVoter, PollWinner, VoteRanking,
 };
 use crate::schema::polloptions as po;
 use crate::schema::pollvoters as pv;
@@ -101,6 +101,47 @@ pub fn poll_voter_get_or_create(
             .first::<PollVoter>(conn)
     )?;
     Ok((voter, !existed))
+}
+
+/// Register a voter, honouring the poll's voter limit.
+///
+/// The whole `PollService.register_user_id` sequence in one transaction:
+///
+/// 1. read the poll ([`DbError::NotFound`] if it is gone),
+/// 2. get-or-create the `(poll, user)` registration,
+/// 3. if that registration is *new* and the poll is already at
+///    `max_voters` (and the caller did not pass `ignore_voter_limit`), roll
+///    everything back and return [`DbError::VoterLimitReached`] — the python
+///    original rolled back its inner peewee transaction for the same reason,
+/// 4. bump `polls.num_voters` for a new registration, unless it came from the
+///    username whitelist (`from_whitelist`, which counts the voter at
+///    whitelist time instead).
+///
+/// Returns `(voter, created)`. Like the python original, the limit check is
+/// read-then-write, so two simultaneous registrations can both slip under the
+/// limit; the caller's Redis poll lock is what serialises real traffic.
+pub fn register_voter(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    user_id: i64,
+    ignore_voter_limit: bool,
+    from_whitelist: bool,
+) -> Result<(PollVoter, bool), DbError> {
+    atomic(conn, |tx| {
+        let poll = not_found(p::table.find(poll_id).first::<Poll>(tx))?;
+        let limit_reached =
+            !ignore_voter_limit && poll.num_active_voters() >= poll.max_voters;
+        let (voter, created) = poll_voter_get_or_create(tx, poll_id, user_id)?;
+        if created && limit_reached {
+            return Err(DbError::VoterLimitReached);
+        }
+        if created && !from_whitelist {
+            diesel::update(p::table.find(poll_id))
+                .set(p::num_voters.eq(p::num_voters + 1))
+                .execute(tx)?;
+        }
+        Ok((voter, created))
+    })
 }
 
 /// Fetch the poll-voter registration for (poll, user) if it exists.
@@ -310,38 +351,34 @@ pub fn save_poll_winner(
     }
 }
 
-/// Read the recorded winner option id for a poll, or `None` if the poll has
-/// no winner row yet (tie / uncomputed). A DB error is surfaced, not
-/// conflated with "no winner".
+/// Read the recorded winner option id for a poll.
+///
+/// Three states, and callers depend on telling them apart
+/// (`helpers/rcv_tally.get_poll_winner` uses the error as its cache-miss
+/// signal, so a stored tie must **not** look like "not computed yet"):
+///
+/// | database state                | result       |
+/// |-------------------------------|--------------|
+/// | no `pollwinners` row          | `Err(NotFound)` — never tallied, compute |
+/// | row with `option_id IS NULL`  | `Ok(None)` — tallied, ended in a tie |
+/// | row with `option_id = 5`      | `Ok(Some(5))` |
+///
+/// A `poll_id` that does not exist cannot have a winner row, so it also
+/// yields `Err(NotFound)` — same as the python original, which only queries
+/// `pollwinners`. Every other diesel error is propagated, never conflated
+/// with "no winner": a dropped connection must not be mistaken for a miss.
 pub fn read_poll_winner_id(
     conn: &mut MysqlConnection,
     poll_id: i32,
 ) -> Result<Option<i32>, DbError> {
-    // Verify the poll exists first (NotFound if not). Selecting a single
-    // column keeps this cheap; the poll row itself is usually already cached
-    // by the caller (see `helpers/rcv_tally.py`).
-    let _: i32 = not_found(
-        crate::schema::polls::table
-            .find(poll_id)
-            .select(crate::schema::polls::id)
-            .first::<i32>(conn),
-    )?;
-    // Distinguish the three states, which is the whole point of this function:
-    //   no PollWinners row  -> Ok(None)   (winner not computed yet)
-    //   row with option_id NULL -> Ok(None) (tie / no winner)
-    //   row with option_id = 5  -> Ok(Some(5))
-    // Only `diesel::result::Error::NotFound` maps to `None`; every other error
-    // is propagated so a dropped connection is never mistaken for "no winner".
-    let r = match pw::table
+    let row: Option<PollWinner> = pw::table
         .filter(pw::poll_id.eq(poll_id))
-        .select(pw::option_id)
-        .first::<Option<i32>>(conn)
-    {
-        Ok(v) => v,
-        Err(diesel::result::Error::NotFound) => None,
-        Err(other) => return Err(other.into()),
-    };
-    Ok(r)
+        .first::<PollWinner>(conn)
+        .optional()?;
+    match row {
+        Some(winner) => Ok(winner.option_id),
+        None => Err(DbError::NotFound),
+    }
 }
 
 /// Delete the winner row for a poll (e.g. when re-opening a poll).
@@ -350,4 +387,64 @@ pub fn delete_winner_for_poll(
     poll_id: i32,
 ) -> Result<usize, DbError> {
     Ok(diesel::delete(pw::table.filter(pw::poll_id.eq(poll_id))).execute(conn)?)
+}
+
+// --- voters joined with their user accounts ---------------------------------
+
+/// A poll registration joined with the telegram account behind it.
+///
+/// `user` is `None` when the account was deleted while the poll was closed
+/// (`pollvoters.user_id` was nulled out, see `users::delete_account`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VoterWithUser {
+    pub voter: PollVoter,
+    pub user: Option<crate::models::User>,
+}
+
+/// Registrations for a poll together with their user accounts, in one
+/// `LEFT JOIN` query (mirrors `bot.py`'s voter-list handler).
+///
+/// Ordering is by `pollvoters.id` so the display order is stable.
+pub fn voters_with_users_for_poll(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+) -> Result<Vec<VoterWithUser>, DbError> {
+    use crate::schema::users as u;
+    type Row = (
+        i32, i32, Option<i64>, bool,
+        Option<i64>, Option<i64>, Option<String>,
+        Option<i32>, Option<i32>, Option<chrono::NaiveDateTime>,
+    );
+
+    let rows: Vec<Row> = pv::table
+        .left_join(u::table)
+        .filter(pv::poll_id.eq(poll_id))
+        .order(pv::id.asc())
+        .select((
+            pv::id, pv::poll_id, pv::user_id, pv::voted,
+            u::id.nullable(), u::tele_id.nullable(), u::username.nullable(),
+            u::credits.nullable(), u::subscription_tier.nullable(),
+            u::deleted_at.nullable(),
+        ))
+        .load(conn)?;
+
+    Ok(rows
+        .into_iter()
+        .map(|(id, poll_id, user_id, voted, uid, tele_id, username, credits, tier, deleted_at)| {
+            VoterWithUser {
+                voter: PollVoter { id, poll_id, user_id, voted },
+                user: match (uid, tele_id) {
+                    (Some(id), Some(tele_id)) => Some(crate::models::User {
+                        id,
+                        tele_id,
+                        username,
+                        credits: credits.unwrap_or(0),
+                        subscription_tier: tier.unwrap_or(0),
+                        deleted_at,
+                    }),
+                    _ => None,
+                },
+            }
+        })
+        .collect())
 }

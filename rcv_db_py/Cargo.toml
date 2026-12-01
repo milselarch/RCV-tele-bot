@@ -1,0 +1,15 @@
+[package]
+name = "rcv_db_py"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "pyo3 bridge exposing rcv_db to the rcv_bot python backend"
+
+[lib]
+name = "rcv_db_py"
+crate-type = ["cdylib"]
+
+[dependencies]
+rcv_db = { path = "../rcv_db" }
+pyo3 = { version = "0.26", features = ["extension-module", "chrono"] }
+chrono = "0.4"

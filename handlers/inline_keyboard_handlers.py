@@ -13,6 +13,7 @@ from telegram._utils.types import ReplyMarkup
 from typing import Optional, Type
 from telegram.ext import CallbackContext
 from bot_middleware import track_errors
+from database import api as _api
 from database.db_helpers import UserID
 from helpers import constants, strings
 from helpers.chat_contexts import VoteChatContext
@@ -24,10 +25,7 @@ from tele_helpers import ModifiedTeleUpdate, TelegramHelpers
 from telegram import User as TeleUser, Message
 from json import JSONDecodeError
 
-from database import db
-from database import (
-    ChatWhitelist, Polls, PollVoters, Users, SubscriptionTiers
-)
+from database import Users, SubscriptionTiers
 from helpers.message_contexts import (
     VoteMessageContext, extract_message_context, ExtractMessageContextErrors
 )
@@ -44,7 +42,7 @@ async def register_for_poll(
     tele_user = query.from_user
     user = update.user
 
-    if not ChatWhitelist.is_whitelisted(poll_id, chat_id):
+    if not _api.whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id):
         await query.answer("Not allowed to register from this chat")
         return False
 
@@ -76,22 +74,17 @@ def _register_voter(
     or by directly creating a PollVoters entry otherwise
     Does NOT validate if the user is allowed to register for the poll
     """
-    poll = Polls.get_or_none(Polls.id == poll_id)
+    poll = _api.polls.poll_get_or_none(poll_id)
     if poll is None:
         return UserRegistrationStatus.POLL_NOT_FOUND
     elif poll.closed:
         return UserRegistrationStatus.POLL_CLOSED
 
-    try:
-        PollVoters.build_from_fields(
-            user_id=user_id, poll_id=poll_id
-        ).get()
+    if _api.voters.poll_voter_is_voter(poll_id, user_id):
         return UserRegistrationStatus.ALREADY_REGISTERED
-    except PollVoters.DoesNotExist:
-        pass
 
     try:
-        user = Users.build_from_fields(user_id=user_id).get()
+        user = _api.users.user_get(user_id)
     except Users.DoesNotExist:
         return UserRegistrationStatus.USER_NOT_FOUND
 
@@ -115,73 +108,53 @@ def _register_voter(
 
             if whitelist_entry.username == username:
                 return UserRegistrationStatus.ALREADY_REGISTERED
-            elif whitelist_entry.username is None:
+            elif whitelist_entry.user_id is None:
                 has_empty_whitelist_entry = True
 
     register_from_whitelist = PollService.register_from_username_whitelist
 
-    with db.atomic():
-        if has_empty_whitelist_entry:
-            """
-            Try to register user via the username whitelist
-            if there is a unoccupied username whitelist entry
-            We verify again that the username whitelist entry is empty
-            here because there is a small chance that the whitelist entry
-            is set between the last check and acquisition of database lock
-            """
-            assert isinstance(username, str)
-            username_str = username
-
-            whitelist_user_result = PollService.get_whitelist_entry(
-                username=username_str, poll_id=poll_id,
-                user_id=user_id
-            )
-
-            if whitelist_user_result.is_ok():
-                whitelist_entry = whitelist_user_result.unwrap()
-                assert (
-                    (whitelist_entry.user is None) or
-                    (whitelist_entry.user == user_id)
-                )
-
-                if whitelist_entry.user == user_id:
-                    return UserRegistrationStatus.ALREADY_REGISTERED
-                elif whitelist_entry.user is None:
-                    # print("POP", poll_id, user_id, username_str)
-                    register_result = register_from_whitelist(
-                        poll_id=poll_id, user_id=user_id,
-                        ignore_voter_limit=ignore_voter_limit,
-                        username=username_str
-                    )
-
-                    if register_result.is_ok():
-                        return UserRegistrationStatus.REGISTERED
-                    else:
-                        assert register_result.is_err()
-                        return register_result.err_value
-
-                # username whitelist entry assigned to different user_id
-                assert isinstance(whitelist_entry.user, int)
-                assert whitelist_entry.user != user_id
-
+    if has_empty_whitelist_entry:
         """
-        Register by adding user to PollVoters directly if and only if
-        registration via username whitelist didn't happen
+        Try to register user via the username whitelist if there is an
+        unoccupied username whitelist entry. The api layer re-checks the
+        entry (and claims it) inside the registration transaction, so a
+        concurrent claim by another user cannot slip through.
         """
-        register_result = PollService.register_user_id(
+        assert isinstance(username, str)
+        username_str = username
+
+        register_result = register_from_whitelist(
             poll_id=poll_id, user_id=user_id,
-            ignore_voter_limit=ignore_voter_limit
+            ignore_voter_limit=ignore_voter_limit,
+            username=username_str
         )
-        # print("REGISTER_RESULT", register_result)
+
         if register_result.is_ok():
-            _, newly_registered = register_result.unwrap()
-            if newly_registered:
-                return UserRegistrationStatus.REGISTERED
-            else:
-                return UserRegistrationStatus.ALREADY_REGISTERED
-        else:
-            assert register_result.is_err()
+            return UserRegistrationStatus.REGISTERED
+        elif register_result.err_value != (
+            UserRegistrationStatus.NOT_WHITELISTED
+        ):
             return register_result.err_value
+        # the entry was claimed or removed in the meantime: fall through to
+        # a plain registration below, exactly as before
+
+    """
+    Register by adding user to PollVoters directly if and only if
+    registration via username whitelist didn't happen
+    """
+    register_result = PollService.register_user_id(
+        poll_id=poll_id, user_id=user_id,
+        ignore_voter_limit=ignore_voter_limit
+    )
+    if register_result.is_ok():
+        _, newly_registered = register_result.unwrap()
+        if newly_registered:
+            return UserRegistrationStatus.REGISTERED
+        else:
+            return UserRegistrationStatus.ALREADY_REGISTERED
+    else:
+        assert register_result.is_err()
+        return register_result.err_value
 
 
 class BaseMessageHandler(object, metaclass=ABCMeta):
@@ -208,7 +181,7 @@ class RegisterPollMessageHandler(BaseMessageHandler):
         tele_user = query.from_user
         user = update.user
 
-        if not ChatWhitelist.is_whitelisted(poll_id, chat_id):
+        if not _api.whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id):
             await query.answer("Not allowed to register from this chat")
             return False
 
@@ -251,25 +224,20 @@ class DeletePollMessageHandler(BaseMessageHandler):
             await query.answer("Delete button has expired")
             return False
 
-        poll_query = (Polls.id == poll_id) & (Polls.creator == user_id)
         # TODO: write test to check that only poll creator can delete poll
-        poll = Polls.get_or_none(poll_query)
+        poll = _api.polls.poll_get_or_none_by_creator(poll_id, user_id)
 
         if poll is None:
             return await query.answer(f"Poll #{poll_id} does not exist")
 
-        assert isinstance(poll, Polls)
-        poll_creator = poll.get_creator()
-        is_poll_creator = user_id == poll_creator.get_user_id()
-
-        if not is_poll_creator:
+        if poll.creator_id != user_id:
             return await query.answer(f"Not creator of poll #{poll_id}")
         elif not poll.closed:
             return await query.answer(f"Poll #{poll_id} must be closed first")
 
         delete_comment = f"Poll #{poll_id} user#{user_id} tele#{user_tele_id}"
         self.logger.warning(f"Deleting {delete_comment}")
-        Polls.delete().where(poll_query).execute()
+        _api.polls.poll_delete_owned(poll_id, user_id)
         self.logger.warning(f"Deleted {delete_comment}")
         await query.answer(f"Poll #{poll_id} deleted")
         # remove delete button after deletion is complete
@@ -292,7 +260,7 @@ class AddVoteMessageHandler(BaseMessageHandler):
         extracted_message_context_res = extract_message_context(update)
         poll_id = int(callback_data['poll_id'])
         ranked_option = int(callback_data['option'])
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
 
         if poll_closed_res.is_err():
             return await query.answer(generate_poll_deleted_message(poll_id))
@@ -355,7 +323,7 @@ class UndoVoteRankingMessageHandler(BaseMessageHandler):
         assert num_vote_rankings >= 0
 
         poll_id = vote_context.poll_id
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
 
         if poll_closed_res.is_err():
             return await query.answer(generate_poll_deleted_message(poll_id))
@@ -388,7 +356,7 @@ class ResetVoteMessageHandler(BaseMessageHandler):
         )
         vote_context = vote_context_res.unwrap()
         poll_id = vote_context.poll_id
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
 
         if poll_closed_res.is_err():
             return await query.answer(generate_poll_deleted_message(poll_id))
@@ -423,7 +391,7 @@ class ViewVoteMessageHandler(BaseMessageHandler):
         )
         vote_context = vote_context_res.unwrap()
         poll_id = vote_context.poll_id
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
 
         if poll_closed_res.is_err():
             return await query.answer(generate_poll_deleted_message(poll_id))
@@ -451,7 +419,7 @@ class SubmitVoteMessageHandler(BaseMessageHandler):
         message_id = query.message.message_id
 
         poll_id = int(callback_data['poll_id'])
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
 
         if poll_closed_res.is_err():
             return await query.answer(generate_poll_deleted_message(poll_id))
@@ -517,7 +485,7 @@ class RegisterSubmitMessageHandler(BaseMessageHandler):
         tele_user: TeleUser = query.from_user
         message_id = query.message.message_id
         poll_id = int(callback_data['poll_id'])
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
         chat_id = message.chat_id
         coroutines = []
 
@@ -527,9 +495,7 @@ class RegisterSubmitMessageHandler(BaseMessageHandler):
             return await query.answer(generate_poll_closed_message(poll_id))
 
         extracted_message_context_res = extract_message_context(update)
-        poll_voter_res = PollVoters.get_poll_voter(
-            poll_id=poll_id, user_id=user_id
-        )
+        poll_voter_res = _api.voters.poll_voter_get(poll_id, user_id)
         registered = poll_voter_res.is_ok()
         has_message_context = extracted_message_context_res.is_ok()
 
@@ -574,7 +540,7 @@ class RegisterSubmitMessageHandler(BaseMessageHandler):
 
         if not registered:
             # not registered, no message context vote found
-            if not ChatWhitelist.is_whitelisted(poll_id, chat_id):
+            if not _api.whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id):
                 return await query.answer(
                     "Not allowed to register from this chat"
                 )
@@ -669,7 +635,7 @@ class VoteDirectChatMessageHandler(BaseMessageHandler):
         tele_user: TeleUser = query.from_user
         message_id = query.message.message_id
         poll_id = int(callback_data['poll_id'])
-        poll_closed_res = Polls.get_is_closed(poll_id)
+        poll_closed_res = _api.polls.poll_get_is_closed(poll_id)
         chat_id = message.chat_id
         coroutines = []
 
@@ -678,13 +644,13 @@ class VoteDirectChatMessageHandler(BaseMessageHandler):
         elif _poll_closed := poll_closed_res.unwrap():
             return await query.answer(generate_poll_closed_message(poll_id))
 
-        poll_voter_res = PollVoters.get_poll_voter(poll_id, user_id=user_id)
+        poll_voter_res = _api.voters.poll_voter_get(poll_id, user_id)
         registered = poll_voter_res.is_ok()
         newly_registered = False
 
         if not registered:
             # not registered, no message context vote found
-            if not ChatWhitelist.is_whitelisted(poll_id, chat_id):
+            if not _api.whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id):
                 return await query.answer(
                     "Not allowed to register from this chat"
                 )

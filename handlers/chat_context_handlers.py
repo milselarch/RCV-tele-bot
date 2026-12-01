@@ -30,15 +30,17 @@ from helpers.strings import (
     READ_SUBSCRIPTION_TIER_FAILED, generate_poll_created_message, NO_MESSAGE_IN_UPDATE
 )
 from database import (
-    Users, CallbackContextState, ChatContextStateTypes, Polls,
-    SupportTickets
+    Users, ChatContextStateTypes
 )
+from database import api as _api
+from database.api.contexts import ContextStateRow
+from database.api.polls import PollRow
 
 
 class BaseContextHandler(object, metaclass=ABCMeta):
     @abstractmethod
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -111,7 +113,7 @@ class PollCreationContextHandler(BaseContextHandler):
         return await message.reply_text(reply_message)
 
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -144,7 +146,7 @@ class PollCreationContextHandler(BaseContextHandler):
             error_message = create_poll_res.unwrap_err()
             return await error_message.call(reply_text)
 
-        new_poll: Polls = create_poll_res.unwrap()
+        new_poll: PollRow = create_poll_res.unwrap()
         poll_id = int(new_poll.id)
         # self-destruct context once processed
         chat_context.delete_instance()
@@ -305,7 +307,7 @@ class VoteContextHandler(BaseContextHandler):
 
     @track_errors
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE
     ):
         message: Message = update.message
@@ -358,7 +360,7 @@ class VoteContextHandler(BaseContextHandler):
 
 class IncreaseMaxVotersContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -385,7 +387,7 @@ class IncreaseMaxVotersContextHandler(BaseContextHandler):
             return await msg.reply_text(strings.ENTER_POLL_ID_PROMPT)
         else:
             user_id = update.user.get_user_id()
-            poll_res = Polls.get_as_creator(poll_id, user_id)
+            poll_res = _api.polls.poll_get_as_creator(poll_id, user_id)
             if poll_res.is_err():
                 return await msg.reply_text(
                     strings.MAX_VOTERS_NOT_EDITABLE
@@ -420,7 +422,9 @@ class IncreaseMaxVotersContextHandler(BaseContextHandler):
             except ValueError:
                 return await msg.reply_text("Invalid poll ID")
 
-            poll_res = Polls.get_as_creator(poll_id, user.get_user_id())
+            poll_res = _api.polls.poll_get_as_creator(
+                poll_id, user.get_user_id()
+            )
             if poll_res.is_err():
                 return await msg.reply_text(
                     strings.MAX_VOTERS_NOT_EDITABLE
@@ -453,7 +457,7 @@ class IncreaseMaxVotersContextHandler(BaseContextHandler):
 
 class PaySupportContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -479,9 +483,9 @@ class PaySupportContextHandler(BaseContextHandler):
         user_id = user.get_user_id()
         tele_id = message.from_user.id
         username = message.from_user.username
-        support_ticket = SupportTickets.build_from_fields(
-            info=message.text, is_payment_support=True
-        ).create()
+        support_ticket = _api.payments.support_ticket_create(
+            message.text, is_payment_support=True
+        )
 
         support_ticket_id = support_ticket.id
         support_message = textwrap.dedent(f"""
@@ -533,15 +537,13 @@ class ClosePollContextHandler(BaseContextHandler):
         poll_id: int, user_id: UserID, update: ModifiedTeleUpdate
     ):
         message = update.message
-        poll_res = Polls.get_as_creator(poll_id, user_id)
+        poll_res = _api.polls.poll_get_as_creator(poll_id, user_id)
         if poll_res.is_err():
             return await message.reply_text(
                 "You're not the creator of this poll"
             )
 
-        poll = poll_res.unwrap()
-        poll.closed = True
-        poll.save()
+        _api.polls.poll_set_closed(poll_id, True)
 
         await message.reply_text(f'poll {poll_id} closed')
         await TelegramHelpers.handle_poll_winner_request(
@@ -551,7 +553,7 @@ class ClosePollContextHandler(BaseContextHandler):
         return None
 
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -658,7 +660,7 @@ class ContextHandlers(object):
             return await message.reply_text(error.to_message())
 
         extracted_context: ExtractedChatContext = extract_context_res.unwrap()
-        chat_context: CallbackContextState = extracted_context.chat_context
+        chat_context: "ContextStateRow" = extracted_context.chat_context
         context_type = extracted_context.context_type
         if context_type not in self.context_handlers:
             return await message.reply_text(
@@ -674,7 +676,7 @@ class ContextHandlers(object):
 
 class EditPollTitleContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: CallbackContextState,
+        self, chat_context: "ContextStateRow",
         update: ModifiedTeleUpdate,
         context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
@@ -713,7 +715,9 @@ class EditPollTitleContextHandler(BaseContextHandler):
             except ValueError:
                 return await message.reply_text("Invalid poll ID")
 
-            poll_res = Polls.get_as_creator(poll_id, update.user.get_user_id())
+            poll_res = _api.polls.poll_get_as_creator(
+                poll_id, update.user.get_user_id()
+            )
             if poll_res.is_err():
                 return await message.reply_text(
                     "You're not the creator of this poll"
@@ -728,20 +732,20 @@ class EditPollTitleContextHandler(BaseContextHandler):
         else:
             # update the poll title with message text
             poll_id = edit_poll_context.poll_id
-            poll_res = Polls.get_as_creator(poll_id, update.user.get_user_id())
+            poll_res = _api.polls.poll_get_as_creator(
+                poll_id, update.user.get_user_id()
+            )
             if poll_res.is_err():
                 return await message.reply_text(
                     "You're not the creator of this poll"
                 )
 
-            poll = poll_res.unwrap()
-            prev_title = poll.desc
-            poll.desc = message_text
-            poll.save()
+            prev_title = poll_res.unwrap().desc
+            _api.polls.poll_update(poll_id, desc=message_text)
 
             chat_context.delete_instance()
             coroutines.append(message.reply_text(
-                strings.build_poll_title_edit_message(prev_title, poll.desc)
+                strings.build_poll_title_edit_message(prev_title, message_text)
             ))
 
         await asyncio.gather(*coroutines)

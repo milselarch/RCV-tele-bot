@@ -2,8 +2,8 @@
 //!
 //! * The suite **fails** (never silently skips) when `RCV_DB_TEST_URL` is
 //!   unset, so CI cannot go green without a real database.
-//! * The target database name must contain `test`; this prevents the suite
-//!   from dropping and recreating the tables of a production database.
+//! * The target database name must be `test` or end with `_test`, so the
+//!   suite can never drop and recreate the tables of a production database.
 //! * Every test takes a process-wide mutex, because all tests share one
 //!   database and each one rebuilds the schema.
 //! * The schema is loaded from `tests/production_schema.sql`, which is a
@@ -43,6 +43,15 @@ pub fn acquire() -> (MutexGuard<'static, ()>, MysqlConnection) {
     // A panicking test poisons the mutex; keep going so later tests still run.
     let guard = DB_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
 
+    let url = test_url();
+    let mut conn = connect_url(&url).expect("connect to RCV_DB_TEST_URL");
+    reset_schema(&mut conn);
+    (guard, conn)
+}
+
+/// The validated test DSN (also used by the pooling tests, which build their
+/// own pools rather than borrowing the harness connection).
+pub fn test_url() -> String {
     let url = std::env::var("RCV_DB_TEST_URL").expect(
         "RCV_DB_TEST_URL must be set to a mysql:// DSN pointing at a scratch \
          database whose name contains \"test\" (e.g. \
@@ -54,14 +63,12 @@ pub fn acquire() -> (MutexGuard<'static, ()>, MysqlConnection) {
 
     let name = database_name(&url);
     assert!(
-        name.contains("test"),
-        "refusing to run against database {name:?}: the name must contain \
-         \"test\" because this suite drops and recreates every table",
+        name == "test" || name.ends_with("_test"),
+        "refusing to run against database {name:?}: the name must be \"test\" \
+         or end with \"_test\" because this suite drops and recreates every \
+         table",
     );
-
-    let mut conn = connect_url(&url).expect("connect to RCV_DB_TEST_URL");
-    reset_schema(&mut conn);
-    (guard, conn)
+    url
 }
 
 fn database_name(url: &str) -> &str {

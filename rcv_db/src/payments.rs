@@ -16,17 +16,15 @@ use chrono::NaiveDateTime;
 /// amount=..., invoice_payload=...).create()` — used in the payment
 /// flow (payment_handlers) before the charge has settled.
 pub fn create(conn: &mut MysqlConnection, new: &NewPayment) -> Result<Payment> {
-    let charge_id = new.telegram_payment_charge_id.clone();
-    let payload = new.invoice_payload.clone();
-    // Capture once: `now()` is second-precision, and using one value for both
-    // the INSERT and the returned struct guarantees they agree exactly.
+    // Capture `now()` once: it is second-precision, and using a single value
+    // for the INSERT and the read-back keeps the returned struct exact.
     let created_at = crate::connection::now();
     diesel::insert_into(pay_tbl::table)
         .values((
             pay_tbl::user_id.eq(new.user_id),
-            pay_tbl::telegram_payment_charge_id.eq(&charge_id),
+            pay_tbl::telegram_payment_charge_id.eq(&new.telegram_payment_charge_id),
             pay_tbl::amount.eq(new.amount),
-            pay_tbl::invoice_payload.eq(&payload),
+            pay_tbl::invoice_payload.eq(&new.invoice_payload),
             // no DB-level defaults on `paid`/`processed` in the live
             // schema (peewee injected them client-side)
             pay_tbl::paid.eq(false),
@@ -39,18 +37,10 @@ pub fn create(conn: &mut MysqlConnection, new: &NewPayment) -> Result<Payment> {
 
     let id = i32::try_from(last_insert_id(conn)?)
         .map_err(|_| crate::errors::DbError::Internal("id too large for i32".to_string()))?;
-    Ok(Payment {
-        id,
-        user_id: new.user_id,
-        telegram_payment_charge_id: charge_id,
-        amount: new.amount,
-        paid: false,
-        processed: false,
-        invoice_payload: payload,
-        created_at,
-        refunded_at: None,
-        refund_amount: 0,
-    })
+    // Read the row back rather than rebuilding it from the inputs: the struct
+    // then always matches what the server actually stored (column defaults,
+    // type coercions, second-precision timestamps).
+    crate::errors::not_found(pay_tbl::table.find(id).first::<Payment>(conn))
 }
 
 /// `Payments.build_from_fields(payment_id=...).safe_get()`
@@ -58,6 +48,19 @@ pub fn get(conn: &mut MysqlConnection, payment_id: i32) -> Result<Payment> {
     crate::errors::not_found(
     pay_tbl::table
         .find(payment_id)
+        .first::<Payment>(conn)
+    )
+}
+
+/// `Payments.build_from_fields(telegram_payment_charge_id=...).safe_get()`
+///
+/// The charge id column only carries a non-unique index in the production
+/// schema, so this returns the first matching row (peewee's `.get()` would
+/// raise `MultipleObjectsReturned`; charge ids are unique in practice).
+pub fn get_by_charge_id(conn: &mut MysqlConnection, charge_id: &str) -> Result<Payment> {
+    crate::errors::not_found(
+    pay_tbl::table
+        .filter(pay_tbl::telegram_payment_charge_id.eq(charge_id))
         .first::<Payment>(conn)
     )
 }
@@ -88,6 +91,49 @@ pub fn update(
         return Err(crate::errors::DbError::NotFound);
     }
     get(conn, payment_id)
+}
+
+/// How a paid voter-limit increase landed: the limit before, the limit after
+/// and the receipt marked processed.
+#[derive(Debug, Clone)]
+pub struct VoterIncrease {
+    pub initial_max_voters: i32,
+    pub new_max_voters: i32,
+    pub receipt: Payment,
+}
+
+/// `payment_handlers.py::IncreaseVoteLimitHandler._process_payment` — raise the
+/// poll's voter limit by `voters_increase` and mark the receipt as processed,
+/// **atomically**.
+///
+/// The pre-port code wrapped both writes in one `db.atomic()` block: a crash
+/// between them would either grant voters that were never paid for or take
+/// payment for nothing. Re-running the same receipt therefore either applies
+/// the whole increase or none of it.
+pub fn apply_voter_increase(
+    conn: &mut MysqlConnection,
+    poll_id: i32,
+    payment_id: i32,
+    voters_increase: i32,
+) -> Result<VoterIncrease> {
+    crate::connection::atomic(conn, |tx| {
+        let initial_max_voters = crate::polls::get(tx, poll_id)?.max_voters;
+        let new_max_voters = initial_max_voters + voters_increase;
+        crate::polls::update(
+            tx,
+            poll_id,
+            &crate::models::PollUpdate {
+                max_voters: Some(new_max_voters),
+                ..Default::default()
+            },
+        )?;
+        let receipt = update(
+            tx,
+            payment_id,
+            &PaymentUpdate { processed: Some(true), ..Default::default() },
+        )?;
+        Ok(VoterIncrease { initial_max_voters, new_max_voters, receipt })
+    })
 }
 
 /// `Payments.prune_expired` — delete unpaid receipts older than
@@ -134,12 +180,9 @@ pub fn create_support_ticket(
             st_tbl::resolved.eq(new.resolved),
         ))
         .execute(conn)?;
-    Ok(SupportTicket {
-        id: last_insert_id(conn)?,
-        info: new.info.clone(),
-        is_payment_support: new.is_payment_support,
-        resolved: new.resolved,
-    })
+    // Read back rather than rebuilding: the struct matches the stored row.
+    let id = last_insert_id(conn)?;
+    get_support_ticket(conn, id)
 }
 
 /// `SupportTickets.get(ticket_id)`
