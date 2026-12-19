@@ -171,6 +171,38 @@ Run a single test file:
 Note: use `python -m pytest` from the project root, not bare `pytest`,
 so that project modules such as `handlers` can be imported.
 
+#### Fake Telegram server for tests
+
+The bot command/interaction tests do not talk to Telegram or MySQL. Instead
+they run the real `RankedChoiceBot` application against:
+
+* `test_telegram_server/` - a small threaded fake Bot API server. It records
+  every outgoing Bot API call (so tests can assert on messages, keyboards,
+  callback answers, invoices, etc.), returns Bot API-shaped responses, and
+  supports injecting failures for error-handling tests.
+* a throw-away SQLite database under `.test_run/` (the real config points at
+  MySQL), and
+* a generated test config under `.test_run/config/config.yml`. No developer
+  `config/config.yml` is read or modified.
+
+Incoming updates are built with `test_telegram_server/updates.py` and fed
+through `Application.process_update`, so command parsing, filters, middleware,
+chat contexts and callback routing are all exercised end to end.
+
+All filesystem/environment/`sys.path` access for this test infrastructure is
+isolated in `test_telegram_server/runtime.py`; every other test-server module
+and test file imports helpers from there instead of importing `os` or `sys`.
+
+Run just the bot interaction tests with:
+
+```shell
+(venv) $ python -m pytest unittests -v
+```
+
+The SQLite adaptation in `test_telegram_server/harness.py` also relaxes a few
+MySQL-specific model details (for example `DEFAULT CHARSET` and
+`Polls.close_time` nullability) for the duration of a test only.
+
 
 ### Database Schema
 Database ORM definition can be found in `database.py`
