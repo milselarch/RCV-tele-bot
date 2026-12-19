@@ -154,6 +154,24 @@ Migrations are handled using `peewee-migrations`
 2. Apply the migration  
    `pw_migrate migrate --database mysql://rcv_user:YOUR_PASSWORD@localhost/ranked_choice_voting"`
 
+
+### Running unit tests
+Unit tests live in `unittests/` and need the `py_rcv` Rust extension
+built (setup step 5).
+
+```shell
+(venv) $ python -m pytest unittests -v
+```
+
+Run a single test file:
+```shell
+(venv) $ python -m pytest unittests/test_handler_signatures.py -v
+```
+
+Note: use `python -m pytest` from the project root, not bare `pytest`,
+so that project modules such as `handlers` can be imported.
+
+
 ### Database Schema
 Database ORM definition can be found in `database.py`
 
