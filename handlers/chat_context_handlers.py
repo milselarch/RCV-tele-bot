@@ -58,6 +58,7 @@ class BaseContextHandler(object, metaclass=ABCMeta):
         handler for when user sends additional arguments for the
         construction of the current chat context
 
+        :param config:
         :param extracted_context:
         :param update:
         :param context:
@@ -303,10 +304,10 @@ class VoteContextHandler(BaseContextHandler):
                 vote_context.generate_vote_option_prompt()
             )
 
-    @track_errors
     async def complete_chat_context(
         self, chat_context: CallbackContextState,
-        update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE
+        update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
+        config: BotConfig
     ):
         message: Message = update.message
         vote_creation_context_res = VoteChatContext.load(chat_context)

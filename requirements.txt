@@ -19,3 +19,4 @@ redis==5.0.3
 pytest==8.3.3
 peewee-jsonfield==0.0.4
 pydantic_yaml==1.7.0
+overrides==7.7.0
