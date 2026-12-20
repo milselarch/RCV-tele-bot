@@ -468,7 +468,8 @@ class PaySupportContextHandler(BaseContextHandler):
         is_from_start: bool, config: BotConfig
     ):
         chat_context = extracted_context.chat_context
-        raw_args = TelegramHelpers.read_raw_command_args(update)
+        message_text = (update.message.text or '').strip()
+        raw_args = '' if is_from_start else message_text
 
         if len(raw_args) == 0:
             return await update.message.reply_text(

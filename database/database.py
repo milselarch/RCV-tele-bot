@@ -346,8 +346,8 @@ class PollWinners(BaseModel):
             return Err(get_result.unwrap_err())
 
         poll_winner = get_result.unwrap()
-        winning_option = poll_winner.option
-        if winning_option.id is None:
+        winning_option: PollOptions | None = poll_winner.option
+        if winning_option is None:
             return Ok(None)
 
         winning_option_id = int(winning_option.id)
