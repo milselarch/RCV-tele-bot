@@ -39,13 +39,18 @@ from helpers.locks_manager import PollsLockManager  # noqa: E402
 from helpers.redis_cache_manager import RedisCacheManager  # noqa: E402
 
 from test_telegram_server.constants import (  # noqa: E402
-    TEST_BOT_TOKEN, TEST_BOT_USERNAME, TEST_SUDO_TELE_ID,
+    TEST_BOT_TOKEN,
+    TEST_BOT_USERNAME,
+    TEST_SUDO_TELE_ID,
 )
 from test_telegram_server.server import (  # noqa: E402
-    ApiCall, FakeTelegramServer,
+    ApiCall,
+    FakeTelegramServer,
 )
 from test_telegram_server.updates import (  # noqa: E402
-    FakeChat, FakeUser, UpdateFactory,
+    FakeChat,
+    FakeUser,
+    UpdateFactory,
 )
 
 
@@ -56,7 +61,7 @@ class _NoopLockManager:
 class _NoopRedisLock:
     """Stand-in for an ``aioredlock`` lock; the DB cache suffices for tests."""
 
-    async def __aenter__(self) -> "_NoopRedisLock":
+    async def __aenter__(self) -> _NoopRedisLock:
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -98,7 +103,8 @@ class BotResponse:
     @property
     def texts(self) -> list[str]:
         return [
-            call.text for call in self.calls_of("sendMessage")
+            call.text
+            for call in self.calls_of("sendMessage")
             if isinstance(call.text, str)
         ]
 
@@ -110,7 +116,8 @@ class BotResponse:
     @property
     def edited_texts(self) -> list[str]:
         return [
-            call.text for call in self.calls_of("editMessageText")
+            call.text
+            for call in self.calls_of("editMessageText")
             if isinstance(call.text, str)
         ]
 
@@ -167,9 +174,7 @@ class BotResponse:
                     found.append((call, button))
         return found
 
-    def find_button_call(
-        self, text: str
-    ) -> tuple[ApiCall, dict[str, Any]]:
+    def find_button_call(self, text: str) -> tuple[ApiCall, dict[str, Any]]:
         matches = [
             (call, button)
             for call, button in self.all_inline_buttons()
@@ -177,8 +182,7 @@ class BotResponse:
         ]
         if not matches:
             labels = [
-                button.get("text")
-                for _, button in self.all_inline_buttons()
+                button.get("text") for _, button in self.all_inline_buttons()
             ]
             raise AssertionError(
                 f"button {text!r} not found; buttons: {labels}"
@@ -191,12 +195,14 @@ class BotResponse:
     # ------------------------------------------------------------------ #
     # assertions used by nearly every test
     # ------------------------------------------------------------------ #
-    def assert_no_errors(self) -> "BotResponse":
+    def assert_no_errors(self) -> BotResponse:
         if self.errors:
             error = self.errors[0]
-            detail = "".join(traceback.format_exception(
-                type(error), error, error.__traceback__
-            ))
+            detail = "".join(
+                traceback.format_exception(
+                    type(error), error, error.__traceback__
+                )
+            )
             raise AssertionError(f"handler raised an exception:\n{detail}")
         return self
 
@@ -255,7 +261,7 @@ class BotTestHarness:
     # ------------------------------------------------------------------ #
     # lifecycle
     # ------------------------------------------------------------------ #
-    def start(self) -> "BotTestHarness":
+    def start(self) -> BotTestHarness:
         if self._started:
             return self
 
@@ -340,7 +346,7 @@ class BotTestHarness:
                 runtime.remove_dir(self._temp_dir)
             self._started = False
 
-    def __enter__(self) -> "BotTestHarness":
+    def __enter__(self) -> BotTestHarness:
         return self.start()
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -367,17 +373,34 @@ class BotTestHarness:
     @staticmethod
     def _reset_database_rows() -> None:
         from database import (
-            CallbackContextState, ChatWhitelist, MessageContextState,
-            Payments, PollOptions, Polls, PollVoters, PollWinners,
-            SupportTickets, UsernameWhitelist, Users, VoteRankings,
+            CallbackContextState,
+            ChatWhitelist,
+            MessageContextState,
+            Payments,
+            PollOptions,
+            Polls,
+            PollVoters,
+            PollWinners,
+            SupportTickets,
+            UsernameWhitelist,
+            Users,
+            VoteRankings,
         )
 
         # Child rows first; SQLite enforces foreign keys in the test DB.
         for model in (
-            VoteRankings, PollWinners, PollOptions, PollVoters,
-            UsernameWhitelist, ChatWhitelist, Polls,
-            CallbackContextState, MessageContextState,
-            Payments, SupportTickets, Users,
+            VoteRankings,
+            PollWinners,
+            PollOptions,
+            PollVoters,
+            UsernameWhitelist,
+            ChatWhitelist,
+            Polls,
+            CallbackContextState,
+            MessageContextState,
+            Payments,
+            SupportTickets,
+            Users,
         ):
             model.delete().execute()
 
@@ -464,7 +487,8 @@ class BotTestHarness:
                 meta = getattr(model, "_meta", None)
                 if meta is not None:
                     unique_fields = [
-                        field for field in meta.fields.values()
+                        field
+                        for field in meta.fields.values()
                         if field.unique and not field.primary_key
                     ]
                     if len(unique_fields) == 1:
@@ -486,8 +510,8 @@ class BotTestHarness:
         )
         RedisCacheManager.is_locked = _noop_is_locked
         RedisCacheManager.lock = _noop_lock
-        RedisCacheManager.create_redis_lock_manager = (
-            staticmethod(lambda connections=None: _NoopLockManager())
+        RedisCacheManager.create_redis_lock_manager = staticmethod(
+            lambda connections=None: _NoopLockManager()
         )
         # Avoid reusing an Aioredlock object created by an earlier harness.
         RedisCacheManager._redis_lock_manager = None
@@ -521,7 +545,8 @@ class BotTestHarness:
     async def _cancel_pending_tasks() -> None:
         current = asyncio.current_task()
         pending = [
-            task for task in asyncio.all_tasks()
+            task
+            for task in asyncio.all_tasks()
             if task is not current and not task.done()
         ]
         for task in pending:
@@ -553,7 +578,9 @@ class BotTestHarness:
         return self.updates
 
     def send(
-        self, text: str, user: Optional[FakeUser] = None,
+        self,
+        text: str,
+        user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         message_id: Optional[int] = None,
         **extra: Any,
@@ -561,13 +588,18 @@ class BotTestHarness:
         sender = user or self.default_user
         target_chat = chat if chat is not None else FakeChat.private(sender)
         update = self.factory.message(
-            user=sender, chat=target_chat, text=text,
-            message_id=message_id, **extra,
+            user=sender,
+            chat=target_chat,
+            text=text,
+            message_id=message_id,
+            **extra,
         )
         return self.process_update(update)
 
     def command(
-        self, command: str, user: Optional[FakeUser] = None,
+        self,
+        command: str,
+        user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         **extra: Any,
     ) -> BotResponse:
@@ -575,7 +607,9 @@ class BotTestHarness:
         return self.send(text, user=user, chat=chat, **extra)
 
     def callback(
-        self, data: str, user: Optional[FakeUser] = None,
+        self,
+        data: str,
+        user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         message_id: Optional[int] = None,
         message_text: str = "",
@@ -583,13 +617,18 @@ class BotTestHarness:
         sender = user or self.default_user
         target_chat = chat if chat is not None else FakeChat.private(sender)
         update = self.factory.callback_query(
-            user=sender, chat=target_chat, data=data,
-            message_id=message_id, message_text=message_text,
+            user=sender,
+            chat=target_chat,
+            data=data,
+            message_id=message_id,
+            message_text=message_text,
         )
         return self.process_update(update)
 
     def press(
-        self, response: BotResponse, button_text: str,
+        self,
+        response: BotResponse,
+        button_text: str,
         user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
     ) -> BotResponse:
@@ -597,7 +636,9 @@ class BotTestHarness:
         call, button = response.find_button_call(button_text)
         data = button.get("callback_data")
         if not isinstance(data, str):
-            raise AssertionError(f"button {button_text!r} has no callback data")
+            raise AssertionError(
+                f"button {button_text!r} has no callback data"
+            )
 
         message_id = None
         if isinstance(call.result, dict):
@@ -607,35 +648,49 @@ class BotTestHarness:
         if target_chat is None:
             target_chat = FakeChat.private(sender)
         return self.callback(
-            data, user=sender, chat=target_chat,
+            data,
+            user=sender,
+            chat=target_chat,
             message_id=message_id,
             message_text=call.text or "",
         )
 
     def press_callback_data(
-        self, data: str, user: Optional[FakeUser] = None,
+        self,
+        data: str,
+        user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         message_id: Optional[int] = None,
         message_text: str = "",
     ) -> BotResponse:
         return self.callback(
-            data, user=user, chat=chat, message_id=message_id,
+            data,
+            user=user,
+            chat=chat,
+            message_id=message_id,
             message_text=message_text,
         )
 
     def pre_checkout(
-        self, invoice_payload: str, user: Optional[FakeUser] = None,
-        currency: str = "XTR", total_amount: int = 1,
+        self,
+        invoice_payload: str,
+        user: Optional[FakeUser] = None,
+        currency: str = "XTR",
+        total_amount: int = 1,
     ) -> BotResponse:
         sender = user or self.default_user
         update = self.factory.pre_checkout_query(
-            user=sender, invoice_payload=invoice_payload,
-            currency=currency, total_amount=total_amount,
+            user=sender,
+            invoice_payload=invoice_payload,
+            currency=currency,
+            total_amount=total_amount,
         )
         return self.process_update(update)
 
     def successful_payment(
-        self, invoice_payload: str, telegram_payment_charge_id: str,
+        self,
+        invoice_payload: str,
+        telegram_payment_charge_id: str,
         user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         total_amount: int = 1,
@@ -643,7 +698,8 @@ class BotTestHarness:
         sender = user or self.default_user
         target_chat = chat if chat is not None else FakeChat.private(sender)
         update = self.factory.successful_payment_message(
-            user=sender, chat=target_chat,
+            user=sender,
+            chat=target_chat,
             invoice_payload=invoice_payload,
             telegram_payment_charge_id=telegram_payment_charge_id,
             total_amount=total_amount,
@@ -651,7 +707,8 @@ class BotTestHarness:
         return self.process_update(update)
 
     def web_app_data(
-        self, data: dict[str, Any] | str,
+        self,
+        data: dict[str, Any] | str,
         user: Optional[FakeUser] = None,
         chat: Optional[FakeChat | int] = None,
         button_text: str = "Vote",
@@ -659,7 +716,9 @@ class BotTestHarness:
         sender = user or self.default_user
         target_chat = chat if chat is not None else FakeChat.private(sender)
         update = self.factory.web_app_data_message(
-            user=sender, chat=target_chat, data=data,
+            user=sender,
+            chat=target_chat,
+            data=data,
             button_text=button_text,
         )
         return self.process_update(update)

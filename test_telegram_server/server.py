@@ -33,7 +33,10 @@ from typing import Any, Iterable, Optional
 from urllib.parse import parse_qsl
 
 from test_telegram_server.constants import (
-    TEST_BOT_TOKEN, TEST_BOT_USERNAME, TEST_BOT_ID, bot_user_dict,
+    TEST_BOT_TOKEN,
+    TEST_BOT_USERNAME,
+    TEST_BOT_ID,
+    bot_user_dict,
 )
 
 
@@ -75,7 +78,8 @@ class FakeTelegramServer:
     """Threaded fake implementation of the subset of the Bot API we need."""
 
     def __init__(
-        self, token: str = TEST_BOT_TOKEN,
+        self,
+        token: str = TEST_BOT_TOKEN,
         bot_username: str = TEST_BOT_USERNAME,
         bot_id: int = TEST_BOT_ID,
     ):
@@ -109,7 +113,7 @@ class FakeTelegramServer:
     # ------------------------------------------------------------------ #
     # lifecycle
     # ------------------------------------------------------------------ #
-    def start(self) -> "FakeTelegramServer":
+    def start(self) -> FakeTelegramServer:
         if not self._started:
             self._thread.start()
             self._started = True
@@ -135,7 +139,7 @@ class FakeTelegramServer:
         """Value to pass to ``Bot(base_url=...)`` / ``ApplicationBuilder``."""
         return f"{self.url}/bot"
 
-    def __enter__(self) -> "FakeTelegramServer":
+    def __enter__(self) -> FakeTelegramServer:
         return self.start()
 
     def __exit__(self, exc_type, exc, tb) -> None:
@@ -170,9 +174,7 @@ class FakeTelegramServer:
 
     def calls_after(self, mark: int) -> list[ApiCall]:
         with self._lock:
-            return [
-                call for call in self._calls if call.sequence > mark
-            ]
+            return [call for call in self._calls if call.sequence > mark]
 
     def last_sequence(self) -> int:
         """Sequence number of the most recent recorded call (0 if none)."""
@@ -187,7 +189,8 @@ class FakeTelegramServer:
 
     def sent_texts(self, method: str = "sendMessage") -> list[str]:
         return [
-            call.text for call in self.calls(method)
+            call.text
+            for call in self.calls(method)
             if isinstance(call.text, str)
         ]
 
@@ -198,7 +201,9 @@ class FakeTelegramServer:
     # failure / update injection
     # ------------------------------------------------------------------ #
     def fail_next(
-        self, method: str, description: str = "Bad Request",
+        self,
+        method: str,
+        description: str = "Bad Request",
         error_code: int = 400,
     ) -> None:
         """Make the next call to ``method`` return a Bot API error."""
@@ -259,12 +264,15 @@ class FakeTelegramServer:
         return chat
 
     def _make_message(
-        self, params: dict[str, Any], text: Optional[str],
+        self,
+        params: dict[str, Any],
+        text: Optional[str],
         message_id: Optional[int] = None,
     ) -> dict[str, Any]:
         message: dict[str, Any] = {
             "message_id": (
-                message_id if message_id is not None
+                message_id
+                if message_id is not None
                 else self._next_message_id()
             ),
             "date": int(time.time()),
@@ -277,7 +285,10 @@ class FakeTelegramServer:
         # are not echoed back by the real Bot API and PTB refuses to parse
         # them here, so only echo inline keyboards.
         reply_markup = params.get("reply_markup")
-        if isinstance(reply_markup, dict) and "inline_keyboard" in reply_markup:
+        if (
+            isinstance(reply_markup, dict)
+            and "inline_keyboard" in reply_markup
+        ):
             message["reply_markup"] = reply_markup
         return message
 
@@ -301,16 +312,16 @@ class FakeTelegramServer:
 
         sequence = next(self._sequence)
         call = ApiCall(
-            sequence=sequence, method=method,
-            params=copy.deepcopy(params), result=copy.deepcopy(result),
+            sequence=sequence,
+            method=method,
+            params=copy.deepcopy(params),
+            result=copy.deepcopy(result),
         )
         with self._lock:
             self._calls.append(call)
         return result, None
 
-    def _default_result(
-        self, method: str, params: dict[str, Any]
-    ) -> Any:
+    def _default_result(self, method: str, params: dict[str, Any]) -> Any:
         if method == "getMe":
             return self._bot_user()
         if method == "getUpdates":
@@ -321,7 +332,8 @@ class FakeTelegramServer:
         if method == "sendMessage":
             return self._make_message(params, params.get("text"))
         if method in (
-            "editMessageText", "editMessageCaption",
+            "editMessageText",
+            "editMessageCaption",
             "editMessageReplyMarkup",
         ):
             raw_message_id = params.get("message_id")
@@ -331,7 +343,8 @@ class FakeTelegramServer:
                 message_id = None
             text = params.get("text")
             return self._make_message(
-                params, text if isinstance(text, str) else None,
+                params,
+                text if isinstance(text, str) else None,
                 message_id=message_id,
             )
         if method == "sendInvoice":
@@ -357,12 +370,16 @@ class FakeTelegramServer:
         return True
 
     def _record_failed_call(
-        self, method: str, params: dict[str, Any],
+        self,
+        method: str,
+        params: dict[str, Any],
         failure: _PendingFailure,
     ) -> None:
         call = ApiCall(
-            sequence=next(self._sequence), method=method,
-            params=copy.deepcopy(params), result=None,
+            sequence=next(self._sequence),
+            method=method,
+            params=copy.deepcopy(params),
+            result=None,
             error=failure.description,
         )
         with self._lock:
@@ -387,9 +404,7 @@ class _FakeBotApiRequestHandler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self) -> None:  # noqa: N802 - stdlib signature
-        fake: FakeTelegramServer = getattr(
-            self.server, "fake_server"
-        )
+        fake: FakeTelegramServer = getattr(self.server, "fake_server")
         content_length = int(self.headers.get("Content-Length", "0") or 0)
         raw_body = self.rfile.read(content_length) if content_length else b""
         content_type = (self.headers.get("Content-Type") or "").lower()
@@ -403,45 +418,64 @@ class _FakeBotApiRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(params, dict):
                 raise ValueError("request body is not an object")
         except (UnicodeDecodeError, ValueError, json.JSONDecodeError):
-            self._send_json(400, {
-                "ok": False, "error_code": 400,
-                "description": "Bad Request: malformed request body",
-            })
+            self._send_json(
+                400,
+                {
+                    "ok": False,
+                    "error_code": 400,
+                    "description": "Bad Request: malformed request body",
+                },
+            )
             return
 
         path_parts = self.path.strip("/").split("/")
         if len(path_parts) < 2:
-            self._send_json(404, {
-                "ok": False, "error_code": 404,
-                "description": "Not Found",
-            })
+            self._send_json(
+                404,
+                {
+                    "ok": False,
+                    "error_code": 404,
+                    "description": "Not Found",
+                },
+            )
             return
 
         raw_token = path_parts[0]
         method = path_parts[-1]
         if not raw_token.startswith("bot"):
-            self._send_json(404, {
-                "ok": False, "error_code": 404,
-                "description": "Not Found",
-            })
+            self._send_json(
+                404,
+                {
+                    "ok": False,
+                    "error_code": 404,
+                    "description": "Not Found",
+                },
+            )
             return
 
         token = raw_token[3:]
         if token != fake.token:
-            self._send_json(401, {
-                "ok": False, "error_code": 401,
-                "description": "Unauthorized",
-            })
+            self._send_json(
+                401,
+                {
+                    "ok": False,
+                    "error_code": 401,
+                    "description": "Unauthorized",
+                },
+            )
             return
 
         result, failure = fake._dispatch(method, params)
         if failure is not None:
             fake._record_failed_call(method, params, failure)
-            self._send_json(failure.error_code, {
-                "ok": False,
-                "error_code": failure.error_code,
-                "description": failure.description,
-            })
+            self._send_json(
+                failure.error_code,
+                {
+                    "ok": False,
+                    "error_code": failure.error_code,
+                    "description": failure.description,
+                },
+            )
             return
 
         self._send_json(200, {"ok": True, "result": result})
@@ -451,14 +485,17 @@ class _FakeBotApiRequestHandler(BaseHTTPRequestHandler):
         if self.path.rstrip("/") == "":
             self._send_json(200, {"ok": True, "result": True})
             return
-        self._send_json(404, {
-            "ok": False, "error_code": 404, "description": "Not Found",
-        })
+        self._send_json(
+            404,
+            {
+                "ok": False,
+                "error_code": 404,
+                "description": "Not Found",
+            },
+        )
 
 
-def calls_for(
-    calls: Iterable[ApiCall], method: str
-) -> list[ApiCall]:
+def calls_for(calls: Iterable[ApiCall], method: str) -> list[ApiCall]:
     return [call for call in calls if call.method == method]
 
 
@@ -481,10 +518,19 @@ def _decode_form_value(raw_value: str) -> Any:
     return raw_value
 
 
-_NUMERIC_PARAM_NAMES = frozenset({
-    "chat_id", "message_id", "from_chat_id", "user_id", "total_amount",
-    "offset", "limit", "timeout", "max_connections",
-})
+_NUMERIC_PARAM_NAMES = frozenset(
+    {
+        "chat_id",
+        "message_id",
+        "from_chat_id",
+        "user_id",
+        "total_amount",
+        "offset",
+        "limit",
+        "timeout",
+        "max_connections",
+    }
+)
 
 
 def _decode_form_params(raw_body: str) -> dict[str, Any]:

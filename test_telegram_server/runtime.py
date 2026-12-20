@@ -14,9 +14,12 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import textwrap
 
 from test_telegram_server.constants import (
-    TEST_BOT_TOKEN, TEST_SUDO_TELE_ID, TEST_WEBHOOK_URL,
+    TEST_BOT_TOKEN,
+    TEST_SUDO_TELE_ID,
+    TEST_WEBHOOK_URL,
 )
 
 _BOOTSTRAPPED = False
@@ -44,22 +47,22 @@ def ensure_project_on_sys_path() -> str:
 
 
 def _test_config_yaml() -> str:
-    return (
-        "settings:\n"
-        "  production: 0\n"
-        "database:\n"
-        "  name: rcv_bot_tests\n"
-        "  user: rcv_bot_tests\n"
-        '  password: ""\n'
-        "  host: localhost\n"
-        "telegram:\n"
-        f'  bot_token: "{TEST_BOT_TOKEN}"\n'
-        f'  webhook_url: "{TEST_WEBHOOK_URL}"\n'
-        f"  sudo_id: {TEST_SUDO_TELE_ID}\n"
-        "webapp:\n"
-        "  cors_origins:\n"
-        '    - "http://localhost:5001"\n'
-    )
+    return textwrap.dedent(f"""\
+        settings:
+          production: 0
+        database:
+          name: rcv_bot_tests
+          user: rcv_bot_tests
+          password: ""
+          host: localhost
+        telegram:
+          bot_token: "{TEST_BOT_TOKEN}"
+          webhook_url: "{TEST_WEBHOOK_URL}"
+          sudo_id: {TEST_SUDO_TELE_ID}
+        webapp:
+          cors_origins:
+            - "http://localhost:5001"
+    """)
 
 
 def bootstrap_test_environment() -> str:

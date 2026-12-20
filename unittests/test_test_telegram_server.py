@@ -1,11 +1,14 @@
 """Sanity tests for the fake Telegram Bot API server itself."""
 
+from __future__ import annotations
+
 import unittest
 
 import requests
 
 from test_telegram_server.constants import (
-    TEST_BOT_TOKEN, TEST_BOT_USERNAME,
+    TEST_BOT_TOKEN,
+    TEST_BOT_USERNAME,
 )
 from test_telegram_server.server import FakeTelegramServer
 
@@ -18,7 +21,8 @@ class FakeTelegramServerTestCase(unittest.TestCase):
     def request(self, method: str, **params):
         return requests.post(
             f"{self.server.api_base_url}{TEST_BOT_TOKEN}/{method}",
-            json=params, timeout=5,
+            json=params,
+            timeout=5,
         )
 
     def test_get_me_and_call_recording(self):
@@ -33,7 +37,10 @@ class FakeTelegramServerTestCase(unittest.TestCase):
 
     def test_send_message_result_is_a_message(self):
         response = self.request(
-            "sendMessage", chat_id=123, text="hello", _chat_type="private",
+            "sendMessage",
+            chat_id=123,
+            text="hello",
+            _chat_type="private",
         )
         payload = response.json()
         self.assertTrue(payload["ok"])
@@ -48,7 +55,10 @@ class FakeTelegramServerTestCase(unittest.TestCase):
 
     def test_edit_message_text_keeps_message_id(self):
         response = self.request(
-            "editMessageText", chat_id=123, message_id=77, text="updated",
+            "editMessageText",
+            chat_id=123,
+            message_id=77,
+            text="updated",
         )
         payload = response.json()
         self.assertEqual(77, payload["result"]["message_id"])
@@ -77,7 +87,9 @@ class FakeTelegramServerTestCase(unittest.TestCase):
 
     def test_wrong_token_is_rejected(self):
         response = requests.post(
-            f"{self.server.url}/botwrong-token/getMe", json={}, timeout=5,
+            f"{self.server.url}/botwrong-token/getMe",
+            json={},
+            timeout=5,
         )
         self.assertEqual(401, response.status_code)
         self.assertFalse(response.json()["ok"])

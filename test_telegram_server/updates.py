@@ -60,14 +60,15 @@ class FakeChat:
         return payload
 
     @classmethod
-    def private(cls, user: FakeUser) -> "FakeChat":
+    def private(cls, user: FakeUser) -> FakeChat:
         return cls(id=user.id, type="private")
 
     @classmethod
     def group(
-        cls, chat_id: int = -1_000_000_001,
+        cls,
+        chat_id: int = -1_000_000_001,
         title: str = "Test Group",
-    ) -> "FakeChat":
+    ) -> FakeChat:
         return cls(id=chat_id, type="group", title=title)
 
 
@@ -104,7 +105,10 @@ class UpdateFactory:
         return update
 
     def message_payload(
-        self, user: FakeUser, chat: FakeChat | int, text: str,
+        self,
+        user: FakeUser,
+        chat: FakeChat | int,
+        text: str,
         message_id: Optional[int] = None,
         from_user: Optional[FakeUser] = None,
         **extra: Any,
@@ -124,32 +128,49 @@ class UpdateFactory:
             first_whitespace = text.find(" ")
             newline_index = text.find("\n")
             end_candidates = [
-                index for index in (first_whitespace, newline_index)
+                index
+                for index in (first_whitespace, newline_index)
                 if index != -1
             ]
             command_end = min(end_candidates) if end_candidates else len(text)
-            payload["entities"] = [{
-                "type": "bot_command",
-                "offset": len(text) - len(stripped),
-                "length": command_end,
-            }]
+            payload["entities"] = [
+                {
+                    "type": "bot_command",
+                    "offset": len(text) - len(stripped),
+                    "length": command_end,
+                }
+            ]
         payload.update(extra)
         return payload
 
     def message(
-        self, user: FakeUser, chat: FakeChat | int, text: str,
+        self,
+        user: FakeUser,
+        chat: FakeChat | int,
+        text: str,
         message_id: Optional[int] = None,
         from_user: Optional[FakeUser] = None,
         **extra: Any,
     ) -> Update:
-        return self._wrap("message", self.message_payload(
-            user=user, chat=chat, text=text, message_id=message_id,
-            from_user=from_user, **extra,
-        ))
+        return self._wrap(
+            "message",
+            self.message_payload(
+                user=user,
+                chat=chat,
+                text=text,
+                message_id=message_id,
+                from_user=from_user,
+                **extra,
+            ),
+        )
 
     def callback_query(
-        self, user: FakeUser, chat: FakeChat | int, data: str,
-        message_id: Optional[int] = None, message_text: str = "",
+        self,
+        user: FakeUser,
+        chat: FakeChat | int,
+        data: str,
+        message_id: Optional[int] = None,
+        message_text: str = "",
     ) -> Update:
         if message_id is None:
             message_id = next(self._message_ids)
@@ -171,8 +192,11 @@ class UpdateFactory:
         return self._wrap("callback_query", payload)
 
     def pre_checkout_query(
-        self, user: FakeUser, invoice_payload: str,
-        currency: str = "XTR", total_amount: int = 1,
+        self,
+        user: FakeUser,
+        invoice_payload: str,
+        currency: str = "XTR",
+        total_amount: int = 1,
     ) -> Update:
         payload = {
             "id": str(next(self._pre_checkout_ids)),
@@ -184,10 +208,14 @@ class UpdateFactory:
         return self._wrap("pre_checkout_query", payload)
 
     def successful_payment_message(
-        self, user: FakeUser, chat: FakeChat | int,
-        invoice_payload: str, telegram_payment_charge_id: str,
+        self,
+        user: FakeUser,
+        chat: FakeChat | int,
+        invoice_payload: str,
+        telegram_payment_charge_id: str,
         provider_payment_charge_id: str = "provider-charge-id",
-        currency: str = "XTR", total_amount: int = 1,
+        currency: str = "XTR",
+        total_amount: int = 1,
     ) -> Update:
         successful_payment = {
             "currency": currency,
@@ -197,18 +225,24 @@ class UpdateFactory:
             "provider_payment_charge_id": provider_payment_charge_id,
         }
         return self.message(
-            user=user, chat=chat, text="Payment successful",
+            user=user,
+            chat=chat,
+            text="Payment successful",
             successful_payment=successful_payment,
         )
 
     def web_app_data_message(
-        self, user: FakeUser, chat: FakeChat | int,
+        self,
+        user: FakeUser,
+        chat: FakeChat | int,
         data: dict[str, Any] | str,
         button_text: str = "Vote",
     ) -> Update:
         raw_data = data if isinstance(data, str) else json.dumps(data)
         return self.message(
-            user=user, chat=chat, text="web app data",
+            user=user,
+            chat=chat,
+            text="web app data",
             web_app_data={"data": raw_data, "button_text": button_text},
         )
 

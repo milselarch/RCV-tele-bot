@@ -1,5 +1,7 @@
 """Tests for inline keyboard callbacks and DM voting interactions."""
 
+from __future__ import annotations
+
 import json
 import time
 import unittest
@@ -17,7 +19,9 @@ class CallbackTestCase(BotTestCase):
         creator = creator or self.user(40_000, "creator")
         group = self.group()
         poll_id, response = self.create_group_poll(
-            creator=creator, chat=group, options=options,
+            creator=creator,
+            chat=group,
+            options=options,
         )
         return creator, group, poll_id, response
 
@@ -75,9 +79,11 @@ class TestCallbackRouting(CallbackTestCase):
         response = self.h.callback(
             self.callback_data(
                 CallbackCommands.ADD_VOTE_OPTION,
-                poll_id=poll_id, option=99,
+                poll_id=poll_id,
+                option=99,
             ),
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(
@@ -153,15 +159,15 @@ class TestCallbackRouting(CallbackTestCase):
         )
         self.assert_answer_contains(response, "Vote Submitted")
         self.assert_ok(response)
-        self.assertTrue(any(
-            f"1 / 1 voted" in text for text in response.edited_texts
-        ))
+        self.assertTrue(
+            any(f"1 / 1 voted" in text for text in response.edited_texts)
+        )
 
         poll = Polls.get_by_id(poll_id)
         self.assertEqual(1, poll.num_votes)
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self._user_db_id(voter)
-        ))
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+        )
 
     def test_submit_vote_twice_after_context_cleared(self):
         creator, group, poll_id, poll_response = self.make_group_poll()
@@ -184,9 +190,11 @@ class TestCallbackRouting(CallbackTestCase):
         other_group = self.group(-1_000_000_888)
         voter = self.user(40_017, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=other_group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=other_group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(
@@ -201,17 +209,21 @@ class TestCallbackRouting(CallbackTestCase):
         )
         voter = self.user(40_019, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Registered for poll")
         self.assert_ok(response)
-        self.assertTrue(any("0 / 1 voted" in text for text in response.edited_texts))
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self._user_db_id(voter)
-        ))
+        self.assertTrue(
+            any("0 / 1 voted" in text for text in response.edited_texts)
+        )
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+        )
 
     def test_register_for_poll_when_already_registered(self):
         creator = self.user(40_020, "creator")
@@ -221,16 +233,20 @@ class TestCallbackRouting(CallbackTestCase):
         )
         voter = self.user(40_021, "voter")
         first = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(first, "Registered for poll")
         second = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(second, "Already registered for poll")
@@ -248,20 +264,25 @@ class TestCallbackRouting(CallbackTestCase):
         )
         voter = self.user(42_017, "voter")
         self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Registered already")
         dm_texts = [
-            call.text for call in response.calls_of("sendMessage")
+            call.text
+            for call in response.calls_of("sendMessage")
             if call.chat_id == voter.id
         ]
         self.assertIn("Bot started", dm_texts)
@@ -275,9 +296,11 @@ class TestCallbackRouting(CallbackTestCase):
         Polls.update(max_voters=0).where(Polls.id == poll_id).execute()
         voter = self.user(40_023, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Voter limit reached")
@@ -291,9 +314,11 @@ class TestCallbackRouting(CallbackTestCase):
         self.close_poll(creator, poll_id, chat=group)
         voter = self.user(40_025, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "has been closed already")
@@ -308,14 +333,16 @@ class TestCallbackRouting(CallbackTestCase):
         )
         voter = self.user(40_027, "voter")
         # Create the user row first, then give it an invalid tier.
-        self.h.command("/start", user=voter)
+        self.h.command(f"/{Command.START}", user=voter)
         Users.update(subscription_tier=999).where(
             Users.tele_id == voter.id
         ).execute()
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_FOR_POLL,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_FOR_POLL, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Unexpected registration error")
@@ -326,15 +353,17 @@ class TestDeletePollCallback(CallbackTestCase):
         creator = self.user(41_000, "creator")
         poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
         self.close_poll(creator, poll_id)
-        response = self.h.command(f"/delete_poll {poll_id}", user=creator)
+        response = self.h.command(
+            f"/{Command.DELETE_POLL} {poll_id}", user=creator
+        )
         self.assert_ok(response)
         self.assertIn(f"Confirm poll #{poll_id} deletion", response.last_text)
 
-        response = self.h.press(response, f"Delete poll #{poll_id}", user=creator)
-        self.assert_answer_contains(response, f"Poll #{poll_id} deleted")
-        self.assertIn(
-            f"Poll #{poll_id}", response.last_edited_text
+        response = self.h.press(
+            response, f"Delete poll #{poll_id}", user=creator
         )
+        self.assert_answer_contains(response, f"Poll #{poll_id} deleted")
+        self.assertIn(f"Poll #{poll_id}", response.last_edited_text)
         self.assertFalse(Polls.select().where(Polls.id == poll_id).exists())
 
     def test_delete_poll_callback_expired(self):
@@ -346,7 +375,8 @@ class TestDeletePollCallback(CallbackTestCase):
         response = self.h.callback(
             self.callback_data(
                 CallbackCommands.DELETE_POLL,
-                poll_id=poll_id, stamp=int(time.time()) - 10_000,
+                poll_id=poll_id,
+                stamp=int(time.time()) - 10_000,
             ),
             user=creator,
         )
@@ -358,7 +388,8 @@ class TestDeletePollCallback(CallbackTestCase):
         response = self.h.callback(
             self.callback_data(
                 CallbackCommands.DELETE_POLL,
-                poll_id=poll_id, stamp=int(time.time()),
+                poll_id=poll_id,
+                stamp=int(time.time()),
             ),
             user=creator,
         )
@@ -372,7 +403,8 @@ class TestDeletePollCallback(CallbackTestCase):
         response = self.h.callback(
             self.callback_data(
                 CallbackCommands.DELETE_POLL,
-                poll_id=poll_id, stamp=int(time.time()),
+                poll_id=poll_id,
+                stamp=int(time.time()),
             ),
             user=stranger,
         )
@@ -394,15 +426,17 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         voter = self.user(42_001, "voter")
         self.h.press(poll_response, "1", user=voter, chat=group)
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Vote Submitted")
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self._user_db_id(voter)
-        ))
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+        )
 
     def test_register_or_submit_new_user_gets_dm(self):
         creator = self.user(42_002, "creator")
@@ -412,24 +446,29 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         )
         voter = self.user(42_003, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Registered for poll")
         self.assert_ok(response)
         # BOT_STARTED + poll info + option prompt, all to the voter's DM
         dm_texts = [
-            call.text for call in response.calls_of("sendMessage")
+            call.text
+            for call in response.calls_of("sendMessage")
             if call.chat_id == voter.id
         ]
         self.assertIn("Bot started", dm_texts)
         self.assertTrue(any("Poll #" in text for text in dm_texts))
-        self.assertTrue(any("Enter the poll option" in text for text in dm_texts))
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self._user_db_id(voter)
-        ))
+        self.assertTrue(
+            any("Enter the poll option" in text for text in dm_texts)
+        )
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+        )
 
     def test_register_or_submit_unwhitelisted_chat(self):
         creator = self.user(42_004, "creator")
@@ -440,9 +479,11 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         other_group = self.group(-1_000_000_999)
         voter = self.user(42_005, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=other_group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=other_group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(
@@ -458,9 +499,11 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         self.close_poll(creator, poll_id, chat=group)
         voter = self.user(42_007, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "has been closed already")
@@ -474,9 +517,11 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         Polls.delete().where(Polls.id == poll_id).execute()
         voter = self.user(42_009, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "has been deleted already")
@@ -490,9 +535,11 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         voter = self.user(42_011, "voter")
         self.h.server.fail_next("sendMessage", "Forbidden: bot was blocked")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.REGISTER_OR_SUBMIT,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(
+                CallbackCommands.REGISTER_OR_SUBMIT, poll_id=poll_id
+            ),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(
@@ -507,22 +554,23 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         )
         voter = self.user(42_013, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.VOTE_VIA_DM,
-                               poll_id=poll_id),
-            user=voter, chat=group,
+            self.callback_data(CallbackCommands.VOTE_VIA_DM, poll_id=poll_id),
+            user=voter,
+            chat=group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(response, "Registered for poll")
         self.assert_ok(response)
         dm_texts = [
-            call.text for call in response.calls_of("sendMessage")
+            call.text
+            for call in response.calls_of("sendMessage")
             if call.chat_id == voter.id
         ]
         self.assertIn("Bot started", dm_texts)
         self.assertTrue(any("Poll #" in text for text in dm_texts))
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self._user_db_id(voter)
-        ))
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+        )
 
     def test_vote_via_dm_unwhitelisted_chat(self):
         creator = self.user(42_014, "creator")
@@ -533,9 +581,9 @@ class TestRegisterSubmitAndDirectChat(CallbackTestCase):
         other_group = self.group(-1_000_000_555)
         voter = self.user(42_015, "voter")
         response = self.h.callback(
-            self.callback_data(CallbackCommands.VOTE_VIA_DM,
-                               poll_id=poll_id),
-            user=voter, chat=other_group,
+            self.callback_data(CallbackCommands.VOTE_VIA_DM, poll_id=poll_id),
+            user=voter,
+            chat=other_group,
             message_id=self.message_id_of(poll_response),
         )
         self.assert_answer_contains(

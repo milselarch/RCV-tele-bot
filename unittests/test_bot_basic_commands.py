@@ -1,5 +1,7 @@
 """Tests for the bot's informational, start and fallback commands."""
 
+from __future__ import annotations
+
 import unittest
 
 from helpers.commands import Command
@@ -10,62 +12,66 @@ from unittests.base import BotTestCase
 
 class TestBasicCommands(BotTestCase):
     def test_start_sends_started_message_and_command_prompt(self):
-        response = self.h.command("/start")
+        response = self.h.command(f"/{Command.START}")
         self.assert_ok(response)
         self.assertIn(strings.BOT_STARTED, response.texts)
         self.assertIn(strings.COMMANDS_PROMPT, response.texts)
 
     def test_start_with_invalid_params(self):
-        response = self.h.command("/start nope")
+        response = self.h.command(f"/{Command.START} nope")
         self.assert_text_contains(response, "Invalid params")
 
     def test_start_with_unknown_get_param(self):
-        response = self.h.command("/start unknown=value")
+        response = self.h.command(f"/{Command.START} unknown=value")
         self.assert_text_contains(response, "Invalid params")
 
     def test_start_with_unsupported_known_get_param(self):
-        response = self.h.command("/start receipt=abc")
+        response = self.h.command(f"/{Command.START} receipt=abc")
         self.assert_text_contains(response, "Invalid payment id")
 
     def test_start_vote_in_group_is_rejected(self):
         creator = self.user(20_000, "creator")
         group = self.group()
         response = self.h.command(
-            "/start poll_id=1", user=creator, chat=group
+            f"/{Command.START} poll_id=1", user=creator, chat=group
         )
         self.assert_text_contains(response, "Can only vote with /start in DM")
 
     def test_start_vote_with_invalid_poll_id(self):
         user = self.user(20_001, "someone")
-        response = self.h.command("/start poll_id=not-a-number", user=user)
+        response = self.h.command(
+            f"/{Command.START} poll_id=not-a-number", user=user
+        )
         self.assert_text_contains(response, "Invalid poll id")
 
     def test_user_details(self):
         user = self.user(20_002, "details_user")
-        response = self.h.command("/user_details", user=user)
+        response = self.h.command(f"/{Command.USER_DETAILS}", user=user)
         self.assert_ok(response)
         self.assertIn(f"user id: {user.id}", response.last_text)
         self.assertIn(f"username: {user.username}", response.last_text)
 
     def test_chat_details_private(self):
         user = self.user(20_003, "chat_user")
-        response = self.h.command("/chat_details", user=user)
+        response = self.h.command(f"/{Command.CHAT_DETAILS}", user=user)
         self.assert_text_contains(response, f"chat id: {user.id}")
 
     def test_chat_details_group(self):
         user = self.user(20_004, "chat_user")
         group = self.group(-1_000_000_123)
-        response = self.h.command("/chat_details", user=user, chat=group)
+        response = self.h.command(
+            f"/{Command.CHAT_DETAILS}", user=user, chat=group
+        )
         self.assert_text_contains(response, f"chat id: {group.id}")
 
     def test_about(self):
-        response = self.h.command("/about")
+        response = self.h.command(f"/{Command.ABOUT}")
         self.assert_ok(response)
         self.assertIn("Version", response.last_text)
         self.assertIn("github.com/milselarch/RCV-tele-bot", response.last_text)
 
     def test_help(self):
-        response = self.h.command("/help")
+        response = self.h.command(f"/{Command.HELP}")
         self.assert_ok(response)
         self.assertIn(f"/{Command.VOTE}", response.last_text)
         self.assertIn(f"/{Command.CREATE_GROUP_POLL}", response.last_text)
@@ -85,33 +91,34 @@ class TestBasicCommands(BotTestCase):
         self.assertEqual([], response.texts)
 
     def test_done_without_context(self):
-        response = self.h.command("/done")
+        response = self.h.command(f"/{Command.DONE}")
         self.assert_text_contains(response, strings.COMMANDS_PROMPT)
 
     def test_users_middleware_creates_and_updates_user(self):
         from database import Users
 
         user = self.user(20_007, "first_name")
-        self.h.command("/start", user=user)
+        self.h.command(f"/{Command.START}", user=user)
 
         db_user = Users.get(Users.tele_id == user.id)
         self.assertEqual("first_name", db_user.username)
 
         renamed = self.user(user.id, "new_name")
-        self.h.command("/start", user=renamed)
+        self.h.command(f"/{Command.START}", user=renamed)
         db_user = Users.get(Users.tele_id == user.id)
         self.assertEqual("new_name", db_user.username)
 
     def test_sudo_user_can_reach_admin_commands(self):
         response = self.h.command(
-            "/lookup_from_username_admin nobody", user=self.h.sudo_user
+            f"/{Command.LOOKUP_FROM_USERNAME_ADMIN} nobody",
+            user=self.h.sudo_user,
         )
         self.assert_ok(response)
         self.assertNotIn("ACCESS DENIED", response.last_text)
 
     def test_non_sudo_user_gets_access_denied_for_admin_commands(self):
         response = self.h.command(
-            "/lookup_from_username_admin nobody",
+            f"/{Command.LOOKUP_FROM_USERNAME_ADMIN} nobody",
             user=self.user(20_008, "normal_user"),
         )
         self.assert_text_contains(response, "ACCESS DENIED")
@@ -122,8 +129,10 @@ class TestBasicCommands(BotTestCase):
         # recognises the leading /create_poll and routes it to the command.
         creator = self.user(20_100, "creator")
         response = self.h.send(
-            "/create_poll @alice:\nQuestion\nA option\nB option",
-            user=creator, entities=[],
+            f"/{Command.CREATE_GROUP_POLL} @alice:\n"
+            "Question\nA option\nB option",
+            user=creator,
+            entities=[],
         )
         self.assert_ok(response)
         self.assertTrue(any("Poll #" in text for text in response.texts))
@@ -134,26 +143,26 @@ class TestBasicCommands(BotTestCase):
 
     def test_poll_creation_done_before_question_is_rejected(self):
         creator = self.user(20_102, "creator")
-        self.h.command("/create_poll", user=creator)
-        response = self.h.command("/done", user=creator)
+        self.h.command(f"/{Command.CREATE_GROUP_POLL}", user=creator)
+        response = self.h.command(f"/{Command.DONE}", user=creator)
         self.assert_text_contains(response, "Poll question cannot be empty")
 
     def test_poll_creation_done_with_too_few_options_is_rejected(self):
         creator = self.user(20_103, "creator")
-        self.h.command("/create_poll", user=creator)
+        self.h.command(f"/{Command.CREATE_GROUP_POLL}", user=creator)
         self.h.send("Question first", user=creator)
-        response = self.h.command("/done", user=creator)
-        self.assert_text_contains(response, "Poll must have at least 2 options")
+        response = self.h.command(f"/{Command.DONE}", user=creator)
+        self.assert_text_contains(
+            response, "Poll must have at least 2 options"
+        )
 
     def test_vote_done_without_rankings_is_rejected(self):
         creator = self.user(20_104, "creator")
         alice = self.user(20_105, "alice")
-        poll_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"]
-        )
-        self.h.command("/vote", user=alice)
+        poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
+        self.h.command(f"/{Command.VOTE}", user=alice)
         self.h.send(str(poll_id), user=alice)
-        response = self.h.command("/done", user=alice)
+        response = self.h.command(f"/{Command.DONE}", user=alice)
         self.assert_text_contains(
             response, "At least one ranking must be provided"
         )

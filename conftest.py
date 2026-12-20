@@ -6,6 +6,8 @@ conftest points the config loader at a generated test config under
 touched.
 """
 
+from __future__ import annotations
+
 from test_telegram_server.runtime import bootstrap_test_environment
 
 bootstrap_test_environment()

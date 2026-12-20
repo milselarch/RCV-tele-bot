@@ -1,11 +1,14 @@
 """Tests for poll creation and poll viewing."""
 
+from __future__ import annotations
+
 import unittest
 
 from database import Polls, PollOptions, PollVoters, UsernameWhitelist
 from helpers import constants
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
+from helpers.commands import Command
 
 
 class TestPollCreation(BotTestCase):
@@ -30,14 +33,17 @@ class TestPollCreation(BotTestCase):
         self.assertEqual(
             ["Apple", "Banana", "Cherry"],
             [
-                option.option_name for option in PollOptions.select()
+                option.option_name
+                for option in PollOptions.select()
                 .where(PollOptions.poll == poll_id)
                 .order_by(PollOptions.option_number)
             ],
         )
         whitelisted = {
-            entry.username for entry in UsernameWhitelist.select()
-            .where(UsernameWhitelist.poll == poll_id)
+            entry.username
+            for entry in UsernameWhitelist.select().where(
+                UsernameWhitelist.poll == poll_id
+            )
         }
         self.assertEqual({"alice", "bobby"}, whitelisted)
 
@@ -59,7 +65,8 @@ class TestPollCreation(BotTestCase):
     def test_create_private_poll(self):
         creator = self.user(30_004, "creator")
         poll_id, response = self.create_private_poll(
-            creator=creator, voters=["@alice", "@bobby"],
+            creator=creator,
+            voters=["@alice", "@bobby"],
         )
         poll = Polls.get_by_id(poll_id)
         self.assertFalse(poll.open_registration)
@@ -71,22 +78,26 @@ class TestPollCreation(BotTestCase):
         creator = self.user(30_005, "creator")
         group = self.group()
         poll_id, _ = self.create_poll(
-            creator=creator, chat=group,
-            question="Group question", options=["A option", "B option"],
+            creator=creator,
+            chat=group,
+            question="Group question",
+            options=["A option", "B option"],
         )
         self.assertTrue(ChatWhitelist.is_whitelisted(poll_id, group.id))
 
     def test_create_poll_without_newline_is_rejected(self):
         creator = self.user(30_006, "creator")
         response = self.h.command(
-            "/create_poll @alice", user=creator,
+            f"/{Command.CREATE_GROUP_POLL} @alice",
+            user=creator,
         )
         self.assert_text_contains(response, "poll creation format wrong")
 
     def test_private_poll_without_voters_is_rejected(self):
         creator = self.user(30_007, "creator")
         response = self.h.send(
-            "/create_private_poll\nQuestion\nOption one\nOption two",
+            f"/{Command.CREATE_PRIVATE_POLL}\n"
+            "Question\nOption one\nOption two",
             user=creator,
         )
         self.assert_text_contains(response, "poll voters not specified!")
@@ -94,7 +105,7 @@ class TestPollCreation(BotTestCase):
     def test_poll_with_too_few_options_is_rejected(self):
         creator = self.user(30_008, "creator")
         response = self.h.send(
-            "/create_poll @alice:\nQuestion\nOnly one option",
+            f"/{Command.CREATE_GROUP_POLL} @alice:\nQuestion\nOnly one option",
             user=creator,
         )
         self.assert_text_contains(response, "Poll requires at least 2 options")
@@ -102,7 +113,8 @@ class TestPollCreation(BotTestCase):
     def test_poll_with_short_username_is_rejected(self):
         creator = self.user(30_009, "creator")
         response = self.h.send(
-            "/create_poll @bob:\nQuestion\nA option\nB option",
+            f"/{Command.CREATE_GROUP_POLL} @bob:\n"
+            "Question\nA option\nB option",
             user=creator,
         )
         self.assert_text_contains(response, "username too short: bob")
@@ -110,7 +122,8 @@ class TestPollCreation(BotTestCase):
     def test_poll_with_invalid_user_id_is_rejected(self):
         creator = self.user(30_010, "creator")
         response = self.h.send(
-            "/create_poll #notanid:\nQuestion\nA option\nB option",
+            f"/{Command.CREATE_GROUP_POLL} #notanid:\n"
+            "Question\nA option\nB option",
             user=creator,
         )
         self.assert_text_contains(response, "Invalid poll user id")
@@ -118,7 +131,8 @@ class TestPollCreation(BotTestCase):
     def test_poll_with_duplicate_voter_ids_is_rejected(self):
         creator = self.user(30_011, "creator")
         response = self.h.send(
-            "/create_poll #30012 #30012:\nQuestion\nA option\nB option",
+            f"/{Command.CREATE_GROUP_POLL} #30012 #30012:\n"
+            "Question\nA option\nB option",
             user=creator,
         )
         self.assert_text_contains(response, "Duplicate user ids found")
@@ -127,32 +141,34 @@ class TestPollCreation(BotTestCase):
         creator = self.user(30_013, "creator")
         question = "q" * (constants.MAX_POLL_QUESTION_LENGTH + 1)
         response = self.h.send(
-            f"/create_poll @alice:\n{question}\nA option\nB option",
+            f"/{Command.CREATE_GROUP_POLL} @alice:\n"
+            f"{question}\nA option\nB option",
             user=creator,
         )
-        self.assert_text_contains(
-            response, "Poll question character limit"
-        )
+        self.assert_text_contains(response, "Poll question character limit")
 
     def test_poll_option_too_long_is_rejected(self):
         creator = self.user(30_014, "creator")
         option = "o" * (constants.POLL_OPTION_MAX_LENGTH + 1)
         response = self.h.send(
-            f"/create_poll @alice:\nQuestion\n{option}\nB option",
+            f"/{Command.CREATE_GROUP_POLL} @alice:\n"
+            f"Question\n{option}\nB option",
             user=creator,
         )
-        self.assert_text_contains(
-            response, "Poll option character limit"
-        )
+        self.assert_text_contains(response, "Poll option character limit")
 
     def test_poll_with_too_many_options_is_rejected(self):
         creator = self.user(30_015, "creator")
-        options = [f"Option {index}" for index in range(
-            constants.POLL_MAX_OPTIONS + 1
-        )]
+        options = [
+            f"Option {index}"
+            for index in range(constants.POLL_MAX_OPTIONS + 1)
+        ]
         response = self.h.send(
             self.build_poll_text(
-                "/create_poll", "Question", options, ["@alice"]
+                f"/{Command.CREATE_GROUP_POLL}",
+                "Question",
+                options,
+                ["@alice"],
             ),
             user=creator,
         )
@@ -163,7 +179,10 @@ class TestPollCreation(BotTestCase):
         voters = [f"@voter{index:02d}" for index in range(21)]
         response = self.h.send(
             self.build_poll_text(
-                "/create_poll", "Question", ["A option", "B option"], voters
+                f"/{Command.CREATE_GROUP_POLL}",
+                "Question",
+                ["A option", "B option"],
+                voters,
             ),
             user=creator,
         )
@@ -173,16 +192,20 @@ class TestPollCreation(BotTestCase):
         from database import Users
 
         creator = self.user(30_017, "creator")
-        self.h.command("/start", user=creator)
+        self.h.command(f"/{Command.START}", user=creator)
         db_user = Users.get(Users.tele_id == creator.id)
         for index in range(10):
             Polls.create(
-                desc=f"Seed poll {index}", creator=db_user.get_user_id(),
-                num_voters=0, max_voters=20,
+                desc=f"Seed poll {index}",
+                creator=db_user.get_user_id(),
+                num_voters=0,
+                max_voters=20,
             )
         response = self.h.send(
             self.build_poll_text(
-                "/create_poll", "Question", ["A option", "B option"],
+                f"/{Command.CREATE_GROUP_POLL}",
+                "Question",
+                ["A option", "B option"],
                 ["@alice"],
             ),
             user=creator,
@@ -194,7 +217,9 @@ class TestPollCreation(BotTestCase):
     # ------------------------------------------------------------------ #
     def test_interactive_group_poll_creation(self):
         creator = self.user(30_020, "creator")
-        response = self.h.command("/create_poll", user=creator)
+        response = self.h.command(
+            f"/{Command.CREATE_GROUP_POLL}", user=creator
+        )
         self.assert_ok(response)
         self.assertIn("Enter the title / question", response.last_text)
 
@@ -210,7 +235,7 @@ class TestPollCreation(BotTestCase):
         response = self.h.send("Third option", user=creator)
         self.assert_text_contains(response, "Enter poll option #4")
 
-        response = self.h.command("/done", user=creator)
+        response = self.h.command(f"/{Command.DONE}", user=creator)
         self.assert_ok(response)
         self.assertTrue(any("Poll #" in text for text in response.texts))
         self.assertIn("created", response.last_text)
@@ -219,7 +244,8 @@ class TestPollCreation(BotTestCase):
         self.assertEqual("Interactive question", poll.desc)
         self.assertTrue(poll.open_registration)
         options = [
-            option.option_name for option in PollOptions.select()
+            option.option_name
+            for option in PollOptions.select()
             .where(PollOptions.poll == poll.id)
             .order_by(PollOptions.option_number)
         ]
@@ -229,11 +255,11 @@ class TestPollCreation(BotTestCase):
 
     def test_interactive_private_poll_creation(self):
         creator = self.user(30_021, "creator")
-        self.h.command("/create_private_poll", user=creator)
+        self.h.command(f"/{Command.CREATE_PRIVATE_POLL}", user=creator)
         self.h.send("Private question", user=creator)
         self.h.send("Private option A", user=creator)
         self.h.send("Private option B", user=creator)
-        response = self.h.command("/done", user=creator)
+        response = self.h.command(f"/{Command.DONE}", user=creator)
         self.assert_ok(response)
         poll = Polls.select().order_by(Polls.id.desc()).get()
         self.assertEqual("Private question", poll.desc)
@@ -241,7 +267,7 @@ class TestPollCreation(BotTestCase):
 
     def test_interactive_creation_ignores_duplicate_option(self):
         creator = self.user(30_022, "creator")
-        self.h.command("/create_poll", user=creator)
+        self.h.command(f"/{Command.CREATE_GROUP_POLL}", user=creator)
         self.h.send("Duplicate option question", user=creator)
         self.h.send("Same option", user=creator)
         # The interactive handler deliberately ignores add_option errors and
@@ -249,18 +275,20 @@ class TestPollCreation(BotTestCase):
         response = self.h.send("Same option", user=creator)
         self.assert_text_contains(response, "Enter poll option #2")
         self.h.send("Other option", user=creator)
-        self.h.command("/done", user=creator)
+        self.h.command(f"/{Command.DONE}", user=creator)
 
         poll = Polls.select().order_by(Polls.id.desc()).get()
         options = [
-            option.option_name for option in PollOptions.select()
-            .where(PollOptions.poll == poll.id)
+            option.option_name
+            for option in PollOptions.select().where(
+                PollOptions.poll == poll.id
+            )
         ]
         self.assertEqual(["Same option", "Other option"], options)
 
     def test_interactive_creation_rejects_empty_question(self):
         creator = self.user(30_023, "creator")
-        self.h.command("/create_poll", user=creator)
+        self.h.command(f"/{Command.CREATE_GROUP_POLL}", user=creator)
         response = self.h.send("   ", user=creator)
         self.assert_text_contains(response, "Question cannot be empty")
 
@@ -269,10 +297,14 @@ class TestPollViewing(BotTestCase):
     def test_view_poll_as_creator(self):
         creator = self.user(31_000, "creator")
         poll_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"],
-            question="View this", options=["One", "Two"],
+            creator=creator,
+            voters=["@alice"],
+            question="View this",
+            options=["One", "Two"],
         )
-        response = self.h.command(f"/view_poll {poll_id}", user=creator)
+        response = self.h.command(
+            f"/{Command.VIEW_POLL} {poll_id}", user=creator
+        )
         self.assert_ok(response)
         self.assertIn(f"Poll #{poll_id}", response.last_text)
         self.assertIn("View this", response.last_text)
@@ -282,9 +314,12 @@ class TestPollViewing(BotTestCase):
     def test_view_poll_private_chat_uses_webapp_keyboard(self):
         creator = self.user(31_001, "creator")
         poll_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"],
+            creator=creator,
+            voters=["@alice"],
         )
-        response = self.h.command(f"/view_poll {poll_id}", user=creator)
+        response = self.h.command(
+            f"/{Command.VIEW_POLL} {poll_id}", user=creator
+        )
         self.assert_ok(response)
         markup = response.last_message_call.params.get("reply_markup")
         self.assertIn("keyboard", markup)
@@ -296,10 +331,12 @@ class TestPollViewing(BotTestCase):
         creator = self.user(31_002, "creator")
         group = self.group()
         poll_id, _ = self.create_poll(
-            creator=creator, chat=group, options=["A", "B", "C"],
+            creator=creator,
+            chat=group,
+            options=["A", "B", "C"],
         )
         response = self.h.command(
-            f"/view_poll {poll_id}", user=creator, chat=group
+            f"/{Command.VIEW_POLL} {poll_id}", user=creator, chat=group
         )
         self.assert_ok(response)
         labels = [
@@ -309,45 +346,54 @@ class TestPollViewing(BotTestCase):
         self.assertIn("submit", labels)
 
     def test_view_poll_without_id(self):
-        response = self.h.command("/view_poll")
+        response = self.h.command(f"/{Command.VIEW_POLL}")
         self.assert_text_contains(response, "No poll id found")
 
     def test_view_poll_with_invalid_id(self):
-        response = self.h.command("/view_poll not_an_id")
+        response = self.h.command(f"/{Command.VIEW_POLL} not_an_id")
         self.assert_text_contains(response, "invalid poll id")
 
     def test_view_poll_without_access(self):
         creator = self.user(31_003, "creator")
         stranger = self.user(31_004, "stranger")
         poll_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"],
+            creator=creator,
+            voters=["@alice"],
         )
-        response = self.h.command(f"/view_poll {poll_id}", user=stranger)
+        response = self.h.command(
+            f"/{Command.VIEW_POLL} {poll_id}", user=stranger
+        )
         self.assert_text_contains(
             response, f"You have no access to poll {poll_id}"
         )
 
     def test_view_polls_when_none_exist(self):
         creator = self.user(31_005, "creator")
-        response = self.h.command("/view_polls", user=creator)
+        response = self.h.command(f"/{Command.VIEW_POLLS}", user=creator)
         self.assert_text_contains(response, "No polls found")
 
     def test_view_polls_lists_only_owned_polls(self):
         creator = self.user(31_006, "creator")
         other = self.user(31_007, "other")
         first_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"],
-            question="Creator poll one", options=["A", "B"],
+            creator=creator,
+            voters=["@alice"],
+            question="Creator poll one",
+            options=["A", "B"],
         )
         second_id, _ = self.create_poll(
-            creator=creator, voters=["@alice"],
-            question="Creator poll two", options=["A", "B"],
+            creator=creator,
+            voters=["@alice"],
+            question="Creator poll two",
+            options=["A", "B"],
         )
         other_id, _ = self.create_poll(
-            creator=other, voters=["@alice"],
-            question="Other poll", options=["A", "B"],
+            creator=other,
+            voters=["@alice"],
+            question="Other poll",
+            options=["A", "B"],
         )
-        response = self.h.command("/view_polls", user=creator)
+        response = self.h.command(f"/{Command.VIEW_POLLS}", user=creator)
         self.assert_ok(response)
         self.assertIn(f"#{first_id}: Creator poll one", response.last_text)
         self.assertIn(f"#{second_id}: Creator poll two", response.last_text)

@@ -15,8 +15,12 @@ Modules
     throw-away SQLite database.
 """
 
+from __future__ import annotations
+
 from test_telegram_server.constants import (
-    TEST_BOT_TOKEN, TEST_BOT_USERNAME, TEST_SUDO_TELE_ID,
+    TEST_BOT_TOKEN,
+    TEST_BOT_USERNAME,
+    TEST_SUDO_TELE_ID,
 )
 
 __all__ = [

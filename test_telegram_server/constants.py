@@ -5,6 +5,8 @@ it can be used while bootstrapping the test environment (before the bot's
 configuration loader has been imported).
 """
 
+from __future__ import annotations
+
 TEST_BOT_TOKEN = "123456:TEST-BOT-TOKEN"
 TEST_BOT_USERNAME = "rcv_test_bot"
 TEST_BOT_ID = 7_000_001

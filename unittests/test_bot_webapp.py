@@ -1,5 +1,7 @@
 """Tests for the Telegram WebApp voting payload handler."""
 
+from __future__ import annotations
+
 import json
 import time
 import unittest
@@ -15,7 +17,8 @@ class TestWebAppVoting(BotTestCase):
         creator = self.user(80_000, "creator")
         group = self.group()
         poll_id, response = self.create_group_poll(
-            creator=creator, chat=group,
+            creator=creator,
+            chat=group,
             options=["A option", "B option", "C option"],
         )
         message_call = response.message_calls[0]
@@ -32,22 +35,24 @@ class TestWebAppVoting(BotTestCase):
         voter = self.user(80_001, "voter")
         response = self.h.web_app_data(
             {"poll_id": poll_id, "option_numbers": [2, 1]},
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
         )
         self.assert_ok(response)
         self.assertIn("Your rankings are:", response.texts[0])
         self.assertIn(f"{poll_id}: 2 > 1", response.texts[0])
         self.assertIn("vote has been registered", response.last_text)
-        self.assertTrue(PollVoters.is_poll_voter(
-            poll_id, self.user_db_id(voter)
-        ))
+        self.assertTrue(
+            PollVoters.is_poll_voter(poll_id, self.user_db_id(voter))
+        )
 
     def test_webapp_vote_with_special_value(self):
         creator, group, poll_id, _ = self.make_group_poll()
         voter = self.user(80_002, "voter")
         response = self.h.web_app_data(
             {"poll_id": poll_id, "option_numbers": [1, -1]},
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
         )
         self.assert_ok(response)
         self.assertIn("1 > withhold", response.texts[0])
@@ -66,7 +71,8 @@ class TestWebAppVoting(BotTestCase):
         voter = self.user(80_004, "voter")
         response = self.h.web_app_data(
             {"poll_id": 999, "option_numbers": [1]},
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
         )
         self.assert_text_contains(response, "Poll 999 does not exist")
 
@@ -76,7 +82,8 @@ class TestWebAppVoting(BotTestCase):
         voter = self.user(80_005, "voter")
         response = self.h.web_app_data(
             {"poll_id": poll_id, "option_numbers": [1]},
-            user=voter, chat=other_group,
+            user=voter,
+            chat=other_group,
         )
         self.assert_text_contains(
             response, f"You're not a voter of poll {poll_id}"
@@ -94,13 +101,14 @@ class TestWebAppVoting(BotTestCase):
                 "ref_info": ref_info,
                 "ref_hash": ref_hash,
             },
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
         )
         self.assert_ok(response)
         self.assertIn("vote has been registered", response.texts[-1])
-        self.assertTrue(any(
-            "1 / 1 voted" in text for text in response.edited_texts
-        ))
+        self.assertTrue(
+            any("1 / 1 voted" in text for text in response.edited_texts)
+        )
 
     def test_webapp_vote_with_bad_ref_hash_does_not_update_message(self):
         creator, group, poll_id, message_id = self.make_group_poll()
@@ -113,7 +121,8 @@ class TestWebAppVoting(BotTestCase):
                 "ref_info": ref_info,
                 "ref_hash": "not-a-valid-hash",
             },
-            user=voter, chat=group,
+            user=voter,
+            chat=group,
         )
         self.assert_ok(response)
         self.assertIn("vote has been registered", response.last_text)
