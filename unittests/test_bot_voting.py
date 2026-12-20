@@ -4,9 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from database import PollVoters, Polls, VoteRankings
+from database import PollVoters, Polls, VoteRankings, PollWinners
 from helpers import constants
-from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
 from helpers.commands import Command
 
@@ -342,14 +341,22 @@ class TestPollResultsAndClose(BotTestCase):
         voter = self.user(33_013, "voter")
         poll_id, _ = self.create_poll(creator=creator, voters=[f"#{voter.id}"])
         self.vote(voter, poll_id, "withhold")
-        # Note: ask for results *before* closing. Re-reading a cached
-        # no-winner result hits an existing AttributeError in
-        # PollWinners.read_poll_winner_id (winning_option is None), so this
-        # test intentionally exercises the first computation path only.
-        response = self.h.command(
-            f"/{Command.POLL_RESULTS} {poll_id}", user=creator
-        )
-        self.assert_text_contains(response, "Poll has no winner")
+        self.assert_ok(self.close_poll(creator, poll_id))
+
+        cached_winner = PollWinners.get(PollWinners.poll == poll_id)
+        self.assertIsNone(cached_winner.option_id)
+
+        for _ in range(2):
+            """
+            Regression: reading a cached no-winner result used to raise
+            AttributeError in PollWinners.read_poll_winner_id, so we
+            call the command to read the winner a second time to invoke
+            the cached result
+            """
+            response = self.h.command(
+                f"/{Command.POLL_RESULTS} {poll_id}", user=creator
+            )
+            self.assert_text_contains(response, "Poll has no winner")
 
     def test_poll_results_for_open_poll(self):
         creator, voters, poll_id = self.make_poll_with_voters()

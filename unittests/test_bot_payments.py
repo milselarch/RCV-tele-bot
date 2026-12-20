@@ -239,20 +239,38 @@ class TestSuccessfulPayment(PaymentTestCase):
         )
 
     def test_successful_payment_invalid_payload(self):
-        # The production handler calls ``message.reply_text(ok=False,
-        # error_message=...)`` on this path, which PTB does not support. The
-        # test documents the current behaviour: the update is logged as an
-        # error rather than replying with "Error loading invoice info".
         response = self.h.successful_payment(
-            "not-json",
-            "telegram_charge_2",
+            "not-json", "telegram_charge_2",
             user=self.user(72_000, "user"),
         )
-        self.assertTrue(response.errors)
-        self.assertIsInstance(response.errors[0], TypeError)
-        self.assertIn(
-            "unexpected keyword argument 'ok'", str(response.errors[0])
+        self.assertFalse(response.errors)
+        self.assert_text_contains(response, "Error loading invoice info")
+
+    def test_nested_handler_invalid_payload(self):
+        # valid invoice_type, but missing poll_id / voters_increase
+        payload = json.dumps({"invoice_type": "INCREASE_VOTER_LIMIT"})
+        response = self.h.successful_payment(
+            payload, "telegram_charge_4",
+            user=self.user(72_002, "user"),
         )
+        self.assertFalse(response.errors)
+        self.assert_text_contains(response, "Error loading invoice info")
+
+    def test_nested_handler_missing_poll(self):
+        receipt = Payments.create(user_id=1, amount=1)
+        payload = json.dumps({
+            "invoice_type": "INCREASE_VOTER_LIMIT",
+            "payment_id": receipt.id,
+            "poll_id": 999999,
+            "voters_increase": 4,
+        })
+        response = self.h.successful_payment(
+            payload, "telegram_charge_5",
+            user=self.user(72_003, "user"),
+        )
+        self.assertFalse(response.errors)
+        self.assert_text_contains(response, "Failed to get poll #999999")
+        self.assertFalse(Payments.get_by_id(receipt.id).processed)
 
     def test_nested_handler_missing_receipt(self):
         payload = json.dumps(
@@ -372,15 +390,19 @@ class TestPaySupport(PaymentTestCase):
             if call.chat_id == self.h.sudo_id
         )
         self.assertIn("SUPPORT TICKET FROM USER", sudo_message.text)
-        # ``read_raw_command_args`` drops the first whitespace-delimited word,
-        # so the notification payload excludes "ref123".
-        self.assertIn("reason text", sudo_message.text)
-        self.assertNotIn("ref123", sudo_message.text)
+        self.assertIn("ref123 reason text", sudo_message.text)
 
-    def test_paysupport_single_word_message_is_rejected(self):
+    def test_paysupport_single_word_message_creates_ticket(self):
         user = self.user(75_002, "user")
         self.h.command(f"/{Command.PAY_SUPPORT}", user=user)
         response = self.h.send("details", user=user)
+        self.assert_text_contains(response, "Support ticket #")
+        self.assertEqual("details", SupportTickets.select().get().info)
+
+    def test_paysupport_start_without_details_prompts(self):
+        user = self.user(75_003, "user")
+        self.h.command(f"/{Command.PAY_SUPPORT}", user=user)
+        response = self.h.command("/start", user=user)
         self.assert_text_contains(
             response, "Please provide your support ticket details"
         )

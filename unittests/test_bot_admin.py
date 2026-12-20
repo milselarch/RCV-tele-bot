@@ -177,7 +177,7 @@ class TestAdminPollStatus(BotTestCase):
             f"/{Command.CLOSE_POLL_ADMIN} {poll_id}", user=self.h.sudo_user
         )
         self.assert_ok(response)
-        self.assertIn(f"poll {poll_id} has been unclosed", response.last_text)
+        self.assertIn(f"poll {poll_id} has been closed", response.last_text)
         self.assertTrue(Polls.get_by_id(poll_id).closed)
 
     def test_unclose_poll_admin(self):

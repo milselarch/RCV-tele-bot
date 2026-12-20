@@ -803,8 +803,9 @@ class RankedChoiceBot(PollService):
                 Polls.id == poll_id
             ).execute()
 
+        status_str = 'closed' if closed else 'unclosed'
         return await message.reply_text(
-            f'poll {poll_id} has been unclosed'
+            f'poll {poll_id} has been {status_str}'
         )
 
     @admin_only
