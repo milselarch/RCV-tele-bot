@@ -4,7 +4,8 @@ from typing import Type
 from handlers.chat_context_handlers import ContextHandlers
 from helpers.config_loader import BotConfig
 from poll_service import PollService
-from database import Users, Payments, Polls
+from database import Users
+from database import api as _api
 from helpers import strings
 from helpers.chat_contexts import extract_chat_context
 from tele_helpers import ModifiedTeleUpdate, TelegramHelpers
@@ -105,14 +106,10 @@ class StartPaymentsHandler(BaseMessageHandler):
                 f"Invalid payment id: {raw_payload}"
             )
 
-        ref_payment_res = Payments.build_from_fields(
-            payment_id=payment_id
-        ).safe_get()
+        ref_payment = _api.payments.payment_get(payment_id)
 
-        if ref_payment_res.is_err():
+        if ref_payment is None:
             return await message.reply_text("Payment form has expired (3)")
-
-        ref_payment: Payments = ref_payment_res.unwrap()
         invoice_type_res = BasePaymentParams.load_invoice_type(
             ref_payment.invoice_payload
         )
@@ -130,15 +127,14 @@ class StartPaymentsHandler(BaseMessageHandler):
 
             invoice: IncreaseVoterLimitParams = load_invoice_res.unwrap()
             poll_id = invoice.poll_id
-            poll_res = Polls.build_from_fields(
-                poll_id=poll_id, creator_id=user.get_user_id()
-            ).safe_get()
+            poll = _api.polls.poll_get_or_none_by_creator(
+                poll_id, user.get_user_id()
+            )
 
-            if poll_res.is_err():
+            if poll is None:
                 await message.reply_text(strings.MAX_VOTERS_NOT_EDITABLE)
                 return False
 
-            poll = poll_res.unwrap()
             return await PaymentHandlers.set_max_voters_with_params(
                 update=update, context=context, poll_id=invoice.poll_id,
                 new_max_voters=invoice.voters_increase+poll.max_voters

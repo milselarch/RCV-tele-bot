@@ -173,15 +173,15 @@ so that project modules such as `handlers` can be imported.
 
 #### Fake Telegram server for tests
 
-The bot command/interaction tests do not talk to Telegram or MySQL. Instead
-they run the real `RankedChoiceBot` application against:
+The bot command/interaction tests do not talk to Telegram. Instead they run
+the real `RankedChoiceBot` application against:
 
 * `test_telegram_server/` - a small threaded fake Bot API server. It records
   every outgoing Bot API call (so tests can assert on messages, keyboards,
   callback answers, invoices, etc.), returns Bot API-shaped responses, and
   supports injecting failures for error-handling tests.
-* a throw-away SQLite database under `.test_run/` (the real config points at
-  MySQL), and
+* by default, a throw-away SQLite database under `.test_run/`, or MariaDB
+  when `RCV_DB_BACKEND=rust` is set, and
 * a generated test config under `.test_run/config/config.yml`. No developer
   `config/config.yml` is read or modified.
 
@@ -202,6 +202,19 @@ Run just the bot interaction tests with:
 The SQLite adaptation in `test_telegram_server/harness.py` also relaxes a few
 MySQL-specific model details (for example `DEFAULT CHARSET` and
 `Polls.close_time` nullability) for the duration of a test only.
+
+To run the same interaction tests through the Rust database port, build
+`rcv_db_py` and start the dev MariaDB (see `scripts/devdb.sh`), then:
+
+```shell
+(venv) $ RCV_DB_BACKEND=rust \
+    RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
+    TZ=UTC python -m pytest unittests -v
+```
+
+The harness initialises both the peewee models (used for test fixtures and
+assertions) and the `rcv_db_py` pool against the same MariaDB database. The
+database name must contain `test`; every table is truncated between tests.
 
 
 ### Database Schema

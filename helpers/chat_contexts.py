@@ -1,4 +1,5 @@
 import dataclasses
+import datetime
 import textwrap
 
 from enum import StrEnum
@@ -17,19 +18,25 @@ from helpers.modified_tele_update import ModifiedTeleUpdate
 from helpers.strings import POLL_OPTIONS_LIMIT_REACHED_TEXT
 
 from database.subscription_tiers import SubscriptionTiers
-from database.db_helpers import BoundRowFields, UserID
-from database import db, CallbackContextState
+from database.db_helpers import UserID
+from database import api as _api
+from database.api.contexts import ContextStateRow
+from database.api.polls import PollRow
 from database import (
-    ChatContextStateTypes, SerializableChatContext, Users, Polls,
-    ChatWhitelist, UsernameWhitelist, PollOptions, PollVoters
+    ChatContextStateTypes, SerializableChatContext, Users
 )
+
+#: `polls.close_time` is NOT NULL, but the bot closes polls with the `closed`
+#: flag and never by expiry. New polls get a nominal one-day window so the
+#: column holds a real timestamp instead of failing the insert.
+DEFAULT_POLL_WINDOW = datetime.timedelta(days=1)
 
 
 @dataclasses.dataclass
 class ExtractedChatContext(object):
     user: Users
     message_text: str
-    chat_context: CallbackContextState
+    chat_context: "ContextStateRow"
     context_type: ChatContextStateTypes
 
 
@@ -55,17 +62,16 @@ def extract_chat_context(
     assert len(message.text) > 0
     message_text: str = message.text
 
-    chat_context_res = CallbackContextState.build_from_fields(
-        user_id=user_entry.get_user_id(), chat_id=message.chat.id
-    ).safe_get()
+    chat_context = _api.contexts.callback_context_get_for_chat(
+        user_entry.get_user_id(), message.chat.id
+    )
 
-    if chat_context_res.is_err():
+    if chat_context is None:
         return Err(ExtractChatContextErrors.NO_CHAT_CONTEXT)
 
-    chat_context = chat_context_res.unwrap()
     chat_context_type_res = chat_context.get_context_type()
     if chat_context_type_res.is_err():
-        chat_context.delete()
+        _api.contexts.callback_context_delete_row(chat_context.id)
         return Err(ExtractChatContextErrors.LOAD_FAILED)
 
     chat_context_type = chat_context_type_res.unwrap()
@@ -78,7 +84,6 @@ def extract_chat_context(
 @dataclasses.dataclass
 class PollBuilderTemplate(object):
     creator_id: UserID
-    user_rows: Sequence[BoundRowFields[Users]] = ()
     poll_user_tele_ids: Sequence[int] = ()
     subscription_tier: SubscriptionTiers = SubscriptionTiers.FREE
     poll_options: Sequence[str] = ()
@@ -130,7 +135,9 @@ class PollBuilderTemplate(object):
             ))
 
         assert len(set(duplicate_tele_ids)) == len(duplicate_tele_ids)
-        num_user_created_polls = Polls.count_polls_created(self.creator_id)
+        num_user_created_polls = _api.polls.poll_count_polls_created(
+            self.creator_id
+        )
         poll_creation_limit = self.subscription_tier.get_max_polls()
         max_voters = self.subscription_tier.get_max_voters()
 
@@ -142,7 +149,15 @@ class PollBuilderTemplate(object):
         assert self.initial_num_voters <= max_voters
         return Ok(None)
 
-    def save_poll_to_db(self) -> Result[Polls, MessageBuilder]:
+    def save_poll_to_db(self) -> Result[PollRow, MessageBuilder]:
+        """Insert the poll and everything that hangs off it.
+
+        The statements are the same ones the pre-port code ran, in the same
+        order; only the peewee models are gone. NOTE: this is a multi-statement
+        sequence, so on the rust backend each statement is its own
+        transaction — a failure after `poll_create` leaves a poll without
+        options (see "phase 5 prerequisites" in ``docs/rcv_db_port_plan.md``).
+        """
         validate_res = self.validate_params()
         if validate_res.is_err():
             return validate_res
@@ -150,63 +165,55 @@ class PollBuilderTemplate(object):
         error_message = MessageBuilder()
         poll_creation_limit = self.subscription_tier.get_max_polls()
 
-        with db.atomic():
-            Users.batch_insert(self.user_rows).on_conflict_ignore().execute()
-            query = Users.tele_id.in_(self.poll_user_tele_ids)
-            users = Users.select().where(query)
-            poll_user_ids = [user.get_user_id() for user in users]
+        # create users that don't exist yet (no-op for existing tele ids)
+        _api.users.user_batch_insert(
+            [(tele_id, None) for tele_id in self.poll_user_tele_ids]
+        )
+        poll_user_ids = _api.users.user_ids_for_tele_ids(
+            self.poll_user_tele_ids
+        )
 
-            assert len(poll_user_ids) == len(self.poll_user_tele_ids)
-            num_user_created_polls = Polls.count_polls_created(
-                self.creator_id
-            )
-            # verify again that the number of polls created is still
-            # within the limit to prevent race conditions
-            if num_user_created_polls >= poll_creation_limit:
-                return Err(error_message.add(POLL_OPTIONS_LIMIT_REACHED_TEXT))
+        assert len(poll_user_ids) == len(self.poll_user_tele_ids)
+        num_user_created_polls = _api.polls.poll_count_polls_created(
+            self.creator_id
+        )
+        # verify again that the number of polls created is still
+        # within the limit to prevent race conditions
+        if num_user_created_polls >= poll_creation_limit:
+            return Err(error_message.add(POLL_OPTIONS_LIMIT_REACHED_TEXT))
 
-            new_poll = Polls.build_from_fields(
-                desc=self.poll_question, creator_id=self.creator_id,
-                num_voters=self.initial_num_voters,
-                open_registration=self.open_registration,
-                max_voters=self.subscription_tier.get_max_voters()
-            ).create()
+        open_time = _api.misc.now()
+        new_poll = _api.polls.poll_create(
+            desc=self.poll_question, creator_id=self.creator_id,
+            open_time=open_time,
+            close_time=open_time + DEFAULT_POLL_WINDOW,
+            num_voters=self.initial_num_voters,
+            open_registration=self.open_registration,
+            max_voters=self.subscription_tier.get_max_voters()
+        )
 
-            new_poll_id: int = new_poll.id
-            assert isinstance(new_poll_id, int)
-            chat_whitelist_rows: list[BoundRowFields[ChatWhitelist]] = []
-            whitelist_user_rows: list[BoundRowFields[UsernameWhitelist]] = []
-            poll_option_rows: list[BoundRowFields[PollOptions]] = []
-            poll_voter_rows: list[BoundRowFields[PollVoters]] = []
+        new_poll_id: int = new_poll.id
+        assert isinstance(new_poll_id, int)
 
-            # create poll options
-            for k, poll_option in enumerate(self.poll_options):
-                poll_choice_number = k + 1
-                poll_option_rows.append(PollOptions.build_from_fields(
-                    poll_id=new_poll_id, option_name=poll_option,
-                    option_number=poll_choice_number
-                ))
-            # whitelist voters in the poll by username
-            for raw_poll_user in self.whitelisted_usernames:
-                row_fields = UsernameWhitelist.build_from_fields(
-                    poll_id=new_poll_id, username=raw_poll_user
-                )
-                whitelist_user_rows.append(row_fields)
-            # whitelist voters in the poll by user id
-            for poll_user_id in poll_user_ids:
-                poll_voter_rows.append(PollVoters.build_from_fields(
-                    poll_id=new_poll_id, user_id=poll_user_id
-                ))
-            # chat ids that are whitelisted for user self-registration
-            for chat_id in self.whitelisted_chat_ids:
-                chat_whitelist_rows.append(ChatWhitelist.build_from_fields(
-                    poll_id=new_poll_id, chat_id=chat_id
-                ))
-
-            PollVoters.batch_insert(poll_voter_rows).execute()
-            UsernameWhitelist.batch_insert(whitelist_user_rows).execute()
-            PollOptions.batch_insert(poll_option_rows).execute()
-            ChatWhitelist.batch_insert(chat_whitelist_rows).execute()
+        # create poll options, in display order
+        _api.options.poll_options_batch_insert(
+            new_poll_id,
+            [
+                (poll_option, k + 1)
+                for k, poll_option in enumerate(self.poll_options)
+            ]
+        )
+        # whitelist voters in the poll by user id
+        _api.voters.poll_voters_batch_insert(new_poll_id, poll_user_ids)
+        # whitelist voters in the poll by username
+        _api.whitelists.username_whitelist_batch_insert(
+            new_poll_id,
+            [(username, None) for username in self.whitelisted_usernames]
+        )
+        # chat ids that are whitelisted for user self-registration
+        _api.whitelists.chat_whitelist_batch_insert(
+            new_poll_id, list(self.whitelisted_chat_ids)
+        )
 
         return Ok(new_poll)
 

@@ -60,12 +60,8 @@ class CallbackContextState(BaseModel):
     @classmethod
     def prune_expired_contexts(cls):
         # remove expired contexts from the database
-        date_stamp = datetime.datetime.now()
-        deletion_cutoff = date_stamp - constants.DELETE_CONTEXTS_BACKLOG
-        # noinspection PyTypeChecker
-        cls.delete().where(
-            cls.last_updated_at < deletion_cutoff
-        ).execute()
+        from database import api
+        api.contexts.prune_expired_callback_contexts()
 
     @classmethod
     def build_from_fields(
@@ -105,46 +101,28 @@ class SerializableChatContext(pydantic.BaseModel, metaclass=ABCMeta):
     def get_context_type(self) -> ChatContextStateTypes:
         raise NotImplementedError
 
-    def save_state(self) -> CallbackContextState:
-        user_id = self.get_user_id()
-        chat_id = self.get_chat_id()
-        context_type = self.get_context_type()
-
-        with database_proxy.atomic():
-            # delete other chat contexts in the same chat
-            CallbackContextState.delete().where(
-                (CallbackContextState.user == user_id) &
-                (CallbackContextState.chat_id == chat_id) &
-                (CallbackContextState.context_type != context_type)
-            ).execute()
-            # get existing chat context and update it
-            context_state, _ = CallbackContextState.build_from_fields(
-                user_id=user_id, chat_id=chat_id,
-                context_type=context_type
-            ).get_or_create()
-
-            context_state.update_state(self)
-            return context_state
+    def save_state(self):
+        # deletes other chat contexts in the same chat, then get_or_creates
+        # the (user, chat, type) row and refreshes its state.
+        # `database.api` is imported lazily: it depends on the model modules,
+        # which in turn import this one.
+        from database import api
+        return api.contexts.callback_context_save_state(
+            self.get_user_id(), self.get_chat_id(),
+            self.get_context_type(), self.dump_to_json_str()
+        )
 
     def delete_context(
         self, user_id: UserID, chat_id: int
     ) -> bool:
-        with database_proxy.atomic():
-            context_state_res = CallbackContextState.build_from_fields(
-                user_id=user_id, chat_id=chat_id,
-                context_type=self.get_context_type()
-            ).safe_get()
-
-            if context_state_res.is_err():
-                return False
-
-            context_state = context_state_res.unwrap()
-            context_state.delete_instance()
-            return True
+        from database import api
+        return api.contexts.callback_context_delete(
+            user_id, chat_id, self.get_context_type()
+        )
 
     @classmethod
     def load(
-        cls: Type[P], context: CallbackContextState
+        cls: Type[P], context: CallbackContextState | "ContextStateRow"
     ) -> Result[P, ValueError]:
         try:
             model: P = cls.model_validate_json(context.state)

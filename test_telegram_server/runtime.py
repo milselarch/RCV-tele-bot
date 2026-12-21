@@ -131,6 +131,11 @@ def test_config_path() -> str:
     return _CONFIG_PATH
 
 
+def get_env(name: str, default: str | None = None) -> str | None:
+    """Read an environment variable without importing ``os`` elsewhere."""
+    return os.environ.get(name, default)
+
+
 def create_temp_dir(prefix: str = "case_") -> str:
     """Create a unique throw-away directory under ``.test_run/tmp``."""
     import uuid

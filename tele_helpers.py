@@ -31,7 +31,9 @@ from telegram import (
     Update as BaseTeleUpdate, User as TeleUser
 )
 
-from database.database import UserID, PollOptions, Polls, ChatWhitelist
+from database.database import UserID
+from database import api as _api
+from database.api.polls import PollRow
 from helpers.rcv_tally import RCVTally, GetPollWinnerInfo
 from helpers.redis_cache_manager import GetPollWinnerStatus
 from py_rcv import PyEliminationStrategies
@@ -111,7 +113,7 @@ class TelegramHelpers(object):
 
     @classmethod
     async def send_post_vote_reply(cls, message: Message, poll_id: int):
-        poll_metadata = Polls.read_poll_metadata(poll_id)
+        poll_metadata = _api.polls.poll_read_poll_metadata(poll_id)
         num_voters = poll_metadata.num_active_voters
         num_votes = poll_metadata.num_votes
 
@@ -159,7 +161,7 @@ class TelegramHelpers(object):
             tele_id = tele_user.id
             chat_username: str = tele_user.username
             assert isinstance(tele_user, TeleUser)
-            user, _ = Users.build_from_fields(tele_id=tele_id).get_or_create()
+            user, _ = _api.users.user_get_or_create(tele_id=tele_id)
             # don't allow deleted users to interact with the bot
             if user.deleted_at is not None:
                 await tele_user.send_message("Account has been deleted")
@@ -167,8 +169,9 @@ class TelegramHelpers(object):
 
             # update user tele id to username mapping
             if user.username != chat_username:
-                user.username = chat_username
-                user.save()
+                user = _api.users.user_set_username(
+                    user.get_user_id(), chat_username
+                )
 
             modified_tele_update = ModifiedTeleUpdate(
                 update=update, user=user
@@ -308,20 +311,19 @@ class TelegramHelpers(object):
         message = update.message
         tele_user: TeleUser | None = message.from_user
 
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = _api.polls.poll_get_or_none(poll_id)
+        if poll is None:
             await message.reply_text(f'poll {poll_id} does not exist')
             return False
 
         try:
-            user = Users.build_from_fields(tele_id=tele_user.id).get()
+            user = _api.users.user_get_by_tele_id(tele_user.id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
         user_id = user.get_user_id()
-        creator_id: UserID = poll.get_creator().get_user_id()
+        creator_id: UserID = poll.creator_id
         if creator_id != user_id:
             await message.reply_text(
                 'only poll creator is allowed to whitelist chats '
@@ -330,9 +332,9 @@ class TelegramHelpers(object):
             return False
 
         if whitelist:
-            _, is_new_whitelist = ChatWhitelist.build_from_fields(
-                poll_id=poll_id, chat_id=message.chat.id
-            ).get_or_create()
+            _, is_new_whitelist = _api.whitelists.chat_whitelist_get_or_create(
+                poll_id, message.chat.id
+            )
 
             if is_new_whitelist:
                 reply_msg = 'Whitelisted chat for user self-registration'
@@ -350,19 +352,19 @@ class TelegramHelpers(object):
 
             return True
         else:
-            try:
-                whitelist_row = ChatWhitelist.get(
-                    (ChatWhitelist.poll == poll_id) &
-                    (ChatWhitelist.chat_id == message.chat.id)
-                )
-            except ChatWhitelist.DoesNotExist:
+            whitelist_row = _api.whitelists.chat_whitelist_get(
+                poll_id, message.chat.id
+            )
+            if whitelist_row is None:
                 await message.reply_text(
                     'Chat was not whitelisted for user self-registration '
                     'to begin with'
                 )
                 return False
 
-            whitelist_row.delete_instance()
+            _api.whitelists.chat_whitelist_delete(
+                poll_id, message.chat.id
+            )
             reply_msg = 'Removed user self-registration chat whitelist'
             await message.reply_text(reply_msg)
             return True
@@ -483,11 +485,8 @@ class TelegramHelpers(object):
             """))
             return get_winner_result
         elif winning_option_id is not None:
-            winning_options = PollOptions.select().where(
-                PollOptions.id == winning_option_id
-            )
-
-            option_name = winning_options[0].option_name
+            winning_option = _api.options.poll_option_get(winning_option_id)
+            option_name = winning_option.option_name
             await message.reply_text(textwrap.dedent(f"""
                 Poll winner is: {option_name}
                 (Voting strategy used: {vote_strategy_name})
@@ -603,20 +602,15 @@ class TelegramHelpers(object):
             whitelisted_usernames.append(whitelisted_username)
 
         try:
-            db_user = Users.build_from_fields(tele_id=creator_tele_id).get()
+            db_user = _api.users.user_get_by_tele_id(creator_tele_id)
         except Users.DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
         creator_id = db_user.get_user_id()
-        # create users if they don't exist
-        user_rows = [
-            Users.build_from_fields(tele_id=tele_id)
-            for tele_id in poll_user_tele_ids
-        ]
 
         poll_builder = PollBuilderTemplate(
-            creator_id=creator_id, user_rows=user_rows,
+            creator_id=creator_id,
             poll_user_tele_ids=poll_user_tele_ids,
             poll_question=poll_question,
             subscription_tier=subscription_tier,
@@ -632,7 +626,7 @@ class TelegramHelpers(object):
             await error_message.call(message.reply_text)
             return False
 
-        new_poll: Polls = create_poll_res.unwrap()
+        new_poll: PollRow = create_poll_res.unwrap()
         new_poll_id = int(new_poll.id)
         bot_username = context.bot.username
 

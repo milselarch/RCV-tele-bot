@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import datetime
 import unittest
 
 from database import Polls, PollOptions, PollVoters, UsernameWhitelist
+from database import api as _api
 from helpers import constants
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
@@ -195,9 +197,10 @@ class TestPollCreation(BotTestCase):
         self.h.command(f"/{Command.START}", user=creator)
         db_user = Users.get(Users.tele_id == creator.id)
         for index in range(10):
-            Polls.create(
-                desc=f"Seed poll {index}",
-                creator=db_user.get_user_id(),
+            _api.polls.poll_create(
+                f"Seed poll {index}",
+                db_user.get_user_id(),
+                datetime.datetime.now() + datetime.timedelta(days=1),
                 num_voters=0,
                 max_voters=20,
             )
