@@ -770,8 +770,9 @@ class RankedChoiceBot(PollService):
         # a reopened poll must not serve a stale tally
         _api.polls.poll_set_poll_status(poll_id, closed)
 
+        status_str = 'closed' if closed else 'unclosed'
         return await message.reply_text(
-            f'poll {poll_id} has been unclosed'
+            f'poll {poll_id} has been {status_str}'
         )
 
     @admin_only
@@ -1279,7 +1280,7 @@ class RankedChoiceBot(PollService):
             # resolve telegram user_id by username
             username: str = username_or_id[1:]
             # print('USER_BEEF', [username])
-            tele_id: int | EmptyField = Empty
+            tele_id: int | None = None
 
             if '#' in username:
                 username, raw_tele_id = username.split('#')
@@ -1298,7 +1299,7 @@ class RankedChoiceBot(PollService):
                 )
                 return False
             elif len(matching_users) == 0:
-                if tele_id is Empty:
+                if tele_id is None:
                     # cannot create user entry if only username was specified
                     await message.reply_text(
                         'No users with matching username found'
@@ -1765,9 +1766,10 @@ class RankedChoiceBot(PollService):
             telegram_payment_charge_id=payment_ref_id
         )
         await message.reply_text(f'Payment refunded successfully')
-        _api.payments.payment_update(
-            payment.id, refunded_at=datetime.now()
-        )
+        if payment is not None:
+            _api.payments.payment_update(
+                payment.id, refunded_at=datetime.now()
+            )
 
         return None
 

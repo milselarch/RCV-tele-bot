@@ -55,6 +55,18 @@ class ContextStateRow:
     def deserialize_state(self) -> dict[str, Any]:
         return json.loads(self.state)
 
+    def delete(self) -> bool:
+        """Delete this row (the pre-port ``row.delete_instance()``)."""
+        from database import api
+
+        if self.chat_id is not None:
+            return api.contexts.callback_context_delete_row(self.id)
+        return api.contexts.message_context_delete_row(self.id)
+
+    def delete_instance(self) -> bool:
+        """Alias kept for call sites ported from the peewee models."""
+        return self.delete()
+
 
 def _callback_row(row) -> ContextStateRow:
     return ContextStateRow(

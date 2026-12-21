@@ -60,6 +60,7 @@ class BaseContextHandler(object, metaclass=ABCMeta):
         handler for when user sends additional arguments for the
         construction of the current chat context
 
+        :param config:
         :param extracted_context:
         :param update:
         :param context:
@@ -307,8 +308,9 @@ class VoteContextHandler(BaseContextHandler):
 
     @track_errors
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
-        update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE
+        self, chat_context: ContextStateRow,
+        update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
+        config: BotConfig
     ):
         message: Message = update.message
         vote_creation_context_res = VoteChatContext.load(chat_context)
@@ -471,7 +473,8 @@ class PaySupportContextHandler(BaseContextHandler):
         is_from_start: bool, config: BotConfig
     ):
         chat_context = extracted_context.chat_context
-        raw_args = TelegramHelpers.read_raw_command_args(update)
+        message_text = (update.message.text or '').strip()
+        raw_args = '' if is_from_start else message_text
 
         if len(raw_args) == 0:
             return await update.message.reply_text(

@@ -1,17 +1,25 @@
+import functools
 import traceback
 
 from telegram import Update
-from typing import Callable, Awaitable
+from typing import Callable, Awaitable, ParamSpec, TypeVar
 from helpers.config_loader import ConfigLoader
 
 
-def track_errors(func):
-    def caller(*args, **kwargs):
+P = ParamSpec("P")
+R = TypeVar("R")
+
+
+def track_errors(
+    func: Callable[P, Awaitable[R]]
+) -> Callable[P, Awaitable[R]]:
+    @functools.wraps(func)
+    async def caller(*args: P.args, **kwargs: P.kwargs) -> R:
         try:
-            return func(*args, **kwargs)
-        except Exception as e:
+            return await func(*args, **kwargs)
+        except Exception:
             print(traceback.format_exc())
-            raise e
+            raise
 
     return caller
 

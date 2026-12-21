@@ -177,3 +177,5 @@ cython_debug/
 #.idea/
 # local review notes (agent work product, not part of the repo)
 reviews/
+# Test server scratch space (generated config + sqlite DBs)
+.test_run/

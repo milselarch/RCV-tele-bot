@@ -210,9 +210,10 @@ class PollService(object):
             return Err(whitelist_user_result.unwrap_err())
 
         whitelisted_user = whitelist_user_result.unwrap()
+        whitelisted_user_id = whitelisted_user.user_id
         assert (
-            (whitelisted_user.user is None) or
-            (whitelisted_user.user == user_id)
+            (whitelisted_user_id is None) or
+            (whitelisted_user_id == user_id)
         )
 
         register_result = cls.register_from_username_whitelist(

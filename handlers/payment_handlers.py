@@ -64,18 +64,9 @@ class BasePaymentParams(pydantic.BaseModel):
 
 
 class IncreaseVoterLimitParams(BasePaymentParams):
+    invoice_type: InvoiceTypes = InvoiceTypes.INCREASE_VOTER_LIMIT
     poll_id: int
     voters_increase: int
-
-    def __init__(
-        self, poll_id: int, voters_increase: int,
-        invoice_type: InvoiceTypes = InvoiceTypes.INCREASE_VOTER_LIMIT,
-        **kwargs
-    ):
-        super().__init__(
-            poll_id=poll_id, voters_increase=voters_increase,
-            invoice_type=invoice_type, **kwargs
-        )
 
     @classmethod
     def safe_load_from_json(
@@ -174,9 +165,7 @@ class IncreaseVoteLimitHandler(BasePaymentHandler):
         )
         if load_invoice_result.is_err():
             self.logger.error(f"LOAD INVOICE ERROR FOR: {invoice_payload}")
-            return await message.reply_text(
-                ok=False, error_message="Error loading invoice info"
-            )
+            return await message.reply_text("Error loading invoice info")
 
         invoice = load_invoice_result.unwrap()
         voters_increase = invoice.voters_increase
@@ -198,8 +187,12 @@ class IncreaseVoteLimitHandler(BasePaymentHandler):
         )
         if process_res.is_err():
             err_message = process_res.unwrap_err()
+            self.logger.error(
+                f"PROCESS PAYMENT ERR: CHR#{payment_charge_id} {err_message}"
+            )
             return await message.reply_text(
-                ok=False, error_message=err_message
+                f"Error processing payment: {err_message}\n"
+                f"Your payment reference ID is {payment_charge_id}"
             )
 
         post_payment_info = process_res.unwrap()
@@ -278,9 +271,7 @@ class PaymentHandlers(object):
         )
         if invoice_type_res.is_err():
             self.logger.error(f"LOAD INVOICE FAILED: {invoice_payload}")
-            return await message.reply_text(
-                ok=False, error_message="Error loading invoice info"
-            )
+            return await message.reply_text("Error loading invoice info")
 
         invoice_type = invoice_type_res.unwrap()
         await message.reply_text(textwrap.dedent(f"""
