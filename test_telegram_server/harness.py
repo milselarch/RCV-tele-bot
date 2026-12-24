@@ -8,12 +8,11 @@ handling and handler wiring are all covered. Only two things are substituted:
 * ``Application.run_polling``, which is replaced by a no-op so tests can feed
   updates through ``Application.process_update`` deterministically.
 
-By default the database is a throw-away SQLite file (the bot's real config
-points at MySQL). When ``RCV_DB_BACKEND=rust`` is set, the same tests run
-against a MariaDB database selected by ``RCV_DB_TEST_URL`` through the
-``rcv_db_py`` pool; the database name must contain ``test`` because the
-harness truncates every table between tests. The Redis-backed poll-winner
-lock is replaced with an in-process no-op lock in both modes.
+The database is a throw-away MariaDB database selected by ``RCV_DB_TEST_URL``
+(or ``RCV_DB_URL`` / ``DATABASE_URL``) and reached through the ``rcv_db_py``
+pool; its name must contain ``test`` because the harness truncates every table
+between tests. The Redis-backed poll-winner lock is replaced with an
+in-process no-op lock.
 """
 
 from __future__ import annotations
@@ -25,7 +24,6 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
-from peewee import ModelInsert, SqliteDatabase
 from telegram import Bot
 from telegram.ext import Application, ApplicationBuilder
 
@@ -36,10 +34,8 @@ from test_telegram_server import runtime
 runtime.bootstrap_test_environment()
 
 from bot import RankedChoiceBot  # noqa: E402
-from database import backend  # noqa: E402
-from database import database as database_module  # noqa: E402
-from database.setup import DB, database_proxy  # noqa: E402
-from helpers.config_loader import ConfigLoader, DatabaseConfig  # noqa: E402
+from database import backend, schema  # noqa: E402
+from helpers.config_loader import ConfigLoader  # noqa: E402
 from helpers.locks_manager import PollsLockManager  # noqa: E402
 from helpers.redis_cache_manager import RedisCacheManager  # noqa: E402
 
@@ -237,21 +233,14 @@ class BotTestHarness:
         self.loop: Optional[asyncio.AbstractEventLoop] = None
         self.updates: Optional[UpdateFactory] = None
         self.errors: list[BaseException] = []
-        self._temp_dir: Optional[str] = None
-        self._sqlite: Optional[SqliteDatabase] = None
-        self._mysql: Optional[DB] = None
+        self._db_url: Optional[str] = None
         self._started = False
 
         # saved patched state, restored on stop()
         self._orig_run_polling = None
-        self._orig_initialize_db = None
         self._orig_redis_is_locked = None
         self._orig_redis_lock = None
         self._orig_redis_lock_manager_factory = None
-        self._orig_model_insert_on_conflict = None
-        self._orig_table_settings: dict[Any, Any] = {}
-        self._orig_close_time_null: bool = False
-        self._orig_context_state_nulls: dict[Any, bool] = {}
 
         self.default_user = FakeUser(
             id=1_000_001, username="default_user", first_name="Default"
@@ -273,11 +262,7 @@ class BotTestHarness:
 
         runtime.bootstrap_test_environment()
         self.server = FakeTelegramServer().start()
-        if backend.is_rust():
-            self._setup_rust_database()
-        else:
-            self._setup_sqlite_database()
-            self._patch_sqlite_upserts()
+        self._setup_database()
         self._patch_redis()
         self._reset_process_singletons()
 
@@ -334,14 +319,10 @@ class BotTestHarness:
             if self._orig_run_polling is not None:
                 Application.run_polling = self._orig_run_polling
             self._restore_redis()
-            self._restore_sqlite_upserts()
-            self._restore_database()
 
             if self.loop is not None:
                 self.loop.close()
             asyncio.set_event_loop(None)
-            if self._temp_dir is not None:
-                runtime.remove_dir(self._temp_dir)
             self._started = False
 
     def __enter__(self) -> BotTestHarness:
@@ -370,84 +351,18 @@ class BotTestHarness:
 
     @staticmethod
     def _reset_database_rows() -> None:
-        from database import (
-            CallbackContextState,
-            ChatWhitelist,
-            MessageContextState,
-            Payments,
-            PollOptions,
-            Polls,
-            PollVoters,
-            PollWinners,
-            SupportTickets,
-            UsernameWhitelist,
-            Users,
-            VoteRankings,
-        )
-
-        # Child rows first; SQLite enforces foreign keys in the test DB.
-        for model in (
-            VoteRankings,
-            PollWinners,
-            PollOptions,
-            PollVoters,
-            UsernameWhitelist,
-            ChatWhitelist,
-            Polls,
-            CallbackContextState,
-            MessageContextState,
-            Payments,
-            SupportTickets,
-            Users,
-        ):
-            model.delete().execute()
+        schema.truncate_all()
 
     # ------------------------------------------------------------------ #
     # database setup
     # ------------------------------------------------------------------ #
-    def _setup_sqlite_database(self) -> None:
-        self._temp_dir = runtime.create_temp_dir(prefix="bot_case_")
-        db_path = runtime.path_join(self._temp_dir, "test.sqlite3")
-        self._sqlite = SqliteDatabase(
-            db_path,
-            pragmas={
-                "foreign_keys": 1,
-                "journal_mode": "wal",
-                "synchronous": "normal",
-            },
-        )
+    def _setup_database(self) -> None:
+        """Point the bot at the test database and create the schema.
 
-        # The production models carry MySQL's ``DEFAULT CHARSET=utf8mb4`` in
-        # their Meta.table_settings, which SQLite rejects. Drop it just for
-        # the duration of the test.
-        self._orig_table_settings = {}
-        for model in database_module.get_tables():
-            self._orig_table_settings[model] = model._meta.table_settings
-            model._meta.table_settings = []
-
-        # ``Polls.close_time`` is declared with ``default=None`` but without
-        # ``null=True``. MySQL accepts that, SQLite (correctly) does not and
-        # poll insertion does not set close_time. Relax it for the test DB.
-        from database import Polls, CallbackContextState, MessageContextState
-
-        self._orig_close_time_null = Polls.close_time.null
-        Polls.close_time.null = True
-
-        # These tables are created with only their key columns and then
-        # immediately updated with a serialized state. MySQL's non-strict mode
-        # stores an empty string for the unspecified NOT NULL ``state`` column;
-        # SQLite rejects the insert, so allow NULL for the test DB.
-        self._orig_context_state_nulls = {
-            CallbackContextState.state: CallbackContextState.state.null,
-            MessageContextState.state: MessageContextState.state.null,
-        }
-        CallbackContextState.state.null = True
-        MessageContextState.state.null = True
-
-        self._orig_initialize_db = database_module.initialize_db
-        self._install_initialize_db_patch(self._sqlite)
-
-    def _setup_rust_database(self) -> None:
+        The DSN comes from ``RCV_DB_TEST_URL`` (``scripts/devdb.sh`` exports
+        it); the database name must contain ``test`` because every test starts
+        from truncated tables.
+        """
         url = (
             runtime.get_env("RCV_DB_TEST_URL")
             or runtime.get_env("RCV_DB_URL")
@@ -455,9 +370,9 @@ class BotTestHarness:
         )
         if not url:
             raise RuntimeError(
-                "RCV_DB_BACKEND=rust requires RCV_DB_TEST_URL (or RCV_DB_URL) "
-                "to point at a throw-away MariaDB database whose name "
-                "contains 'test'"
+                "the bot tests need RCV_DB_TEST_URL (or RCV_DB_URL / "
+                "DATABASE_URL) pointing at a throw-away MariaDB database "
+                "whose name contains 'test' (see scripts/devdb.sh)"
             )
 
         parsed = urlparse(url)
@@ -467,108 +382,13 @@ class BotTestHarness:
                 f"refusing to run destructive tests against database {name!r}"
             )
 
-        user = unquote(parsed.username or "")
-        password = unquote(parsed.password or "")
-        host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or 3306
-
-        self._mysql = DB(
-            database=name,
-            user=user,
-            password=password,
-            host=host,
-            port=port,
-            charset="utf8mb4",
-        )
-
-        self._orig_initialize_db = database_module.initialize_db
-        self._orig_initialize_db(
-            DatabaseConfig(
-                name=name, user=user, password=password, host=host
-            ),
-            db=self._mysql,
-        )
-        # The bot calls initialize_db again while being constructed; reuse
-        # the same MariaDB connection rather than reconnecting.
-        self._install_initialize_db_patch(
-            self._mysql, create_tables=False
-        )
+        self._db_url = url
+        # The pool is process-wide and ``backend.init`` is idempotent, so the
+        # bot's own ``initialize_db`` call during construction (which builds a
+        # DSN from the *test config*) finds the pool already open and only
+        # re-runs the idempotent schema bootstrap.
         backend.init(url, max_size=4)
-
-    def _install_initialize_db_patch(
-        self, db_obj, create_tables: bool = True
-    ):
-        def initialize_db(db_config=None, db=None):
-            database_proxy.initialize(db_obj)
-            database_proxy.connect(reuse_if_open=True)
-            if create_tables:
-                database_proxy.create_tables(
-                    database_module.get_tables(), safe=True
-                )
-            return db_obj
-
-        database_module.initialize_db = initialize_db
-        # ``poll_service`` calls ``database.initialize_db`` on the package.
-        import database as database_package
-
-        database_package.initialize_db = initialize_db
-
-    def _restore_database(self) -> None:
-        if self._orig_initialize_db is not None:
-            database_module.initialize_db = self._orig_initialize_db
-            import database as database_package
-
-            database_package.initialize_db = self._orig_initialize_db
-
-        for model, table_settings in self._orig_table_settings.items():
-            model._meta.table_settings = table_settings
-        self._orig_table_settings = {}
-
-        if self._sqlite is not None:
-            from database import Polls
-
-            Polls.close_time.null = self._orig_close_time_null
-            for field, original_null in self._orig_context_state_nulls.items():
-                field.null = original_null
-            self._orig_context_state_nulls = {}
-
-        try:
-            database_proxy.close()
-        except Exception:
-            pass
-        self._mysql = None
-
-    def _patch_sqlite_upserts(self) -> None:
-        """Make MySQL-style ``on_conflict(preserve=..., update=...)`` work.
-
-        ``insert_user_admin --force`` uses MySQL's ``ON DUPLICATE KEY``
-        semantics. Peewee's SQLite backend requires an explicit conflict
-        target, but the bot's intent is clear: the model's single unique
-        column is the conflict target. Only add the missing target.
-        """
-        self._orig_model_insert_on_conflict = ModelInsert.on_conflict
-        original = self._orig_model_insert_on_conflict
-
-        def on_conflict(insert, *args, **kwargs):
-            if "conflict_target" not in kwargs:
-                model = getattr(insert, "table", None)
-                meta = getattr(model, "_meta", None)
-                if meta is not None:
-                    unique_fields = [
-                        field
-                        for field in meta.fields.values()
-                        if field.unique and not field.primary_key
-                    ]
-                    if len(unique_fields) == 1:
-                        kwargs["conflict_target"] = tuple(unique_fields)
-            return original(insert, *args, **kwargs)
-
-        ModelInsert.on_conflict = on_conflict
-
-    def _restore_sqlite_upserts(self) -> None:
-        if self._orig_model_insert_on_conflict is not None:
-            ModelInsert.on_conflict = self._orig_model_insert_on_conflict
-            self._orig_model_insert_on_conflict = None
+        backend.execute_batch(schema.schema_sql())
 
     def _patch_redis(self) -> None:
         self._orig_redis_is_locked = RedisCacheManager.is_locked

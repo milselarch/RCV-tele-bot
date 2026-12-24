@@ -11,7 +11,7 @@ from helpers.config_loader import BotConfig, ConfigLoader
 from helpers.modified_tele_update import CommandsMapping
 from poll_service import PollService
 from bot_middleware import track_errors
-from database.db_helpers import UserID
+from database import UserID
 from handlers.payment_handlers import IncMaxVotersChatContext, PaymentHandlers
 
 from helpers.rcv_tally import RCVTally
@@ -29,12 +29,11 @@ from helpers.chat_contexts import (
 from helpers.strings import (
     READ_SUBSCRIPTION_TIER_FAILED, generate_poll_created_message, NO_MESSAGE_IN_UPDATE
 )
-from database import (
-    Users, ChatContextStateTypes
-)
+from database import ChatContextStateTypes
 from database import api as _api
 from database.api.contexts import ContextStateRow
 from database.api.polls import PollRow
+from database.api.users import UserRow
 
 
 class BaseContextHandler(object, metaclass=ABCMeta):
@@ -118,7 +117,7 @@ class PollCreationContextHandler(BaseContextHandler):
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
-        user_entry: Users = update.user
+        user_entry: UserRow = update.user
         message: Message = update.message
         reply_text = message.reply_text
         tele_user: TeleUser | None = message.from_user

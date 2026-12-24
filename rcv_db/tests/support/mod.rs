@@ -6,10 +6,10 @@
 //!   suite can never drop and recreate the tables of a production database.
 //! * Every test takes a process-wide mutex, because all tests share one
 //!   database and each one rebuilds the schema.
-//! * The schema is loaded from `tests/production_schema.sql`, which is a
-//!   `mysqldump` of the tables actually created by the python code path — not
-//!   a DDL this crate invented, so column names/nullability/indexes are
-//!   exercised exactly as in production.
+//! * The schema is loaded from `../../database/schema.sql`, the single
+//!   authoritative DDL that also bootstraps the python bot — not a DDL this
+//!   crate invented, so column names/nullability/indexes are exercised
+//!   exactly as in production.
 
 #![allow(dead_code)]
 
@@ -77,7 +77,7 @@ fn database_name(url: &str) -> &str {
 }
 
 fn schema_statements() -> Vec<String> {
-    let sql = include_str!("../production_schema.sql");
+    let sql = include_str!("../../../database/schema.sql");
     let mut out = Vec::new();
     let mut buf = String::new();
     for line in sql.lines() {
@@ -109,8 +109,8 @@ fn reset_schema(conn: &mut MysqlConnection) {
     }
     let statements = schema_statements();
     assert!(
-        statements.iter().filter(|s| s.starts_with("CREATE TABLE")).count() == 12,
-        "production_schema.sql must define exactly 12 tables",
+        statements.iter().filter(|s| s.contains("CREATE TABLE")).count() == 12,
+        "database/schema.sql must define exactly 12 tables",
     );
     for stmt in &statements {
         diesel::sql_query(stmt)

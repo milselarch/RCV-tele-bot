@@ -10,7 +10,6 @@ import hashlib
 import textwrap
 import dataclasses
 import typing
-import database
 
 from strenum import StrEnum
 from requests import PreparedRequest
@@ -30,16 +29,16 @@ from py_rcv import PyEliminationStrategies
 from helpers.message_buillder import MessageBuilder
 from helpers.special_votes import SpecialVotes
 
-from database import Polls, Users
-from database.api.whitelists import UsernameWhitelistRow
-from database.api.polls import PollRow
+from database import DoesNotExist, UserID, initialize_db
+from database.api.polls import PollMetadataRow, PollRow
+from database.api.users import UserRow
 from database.api.voters import PollVoterRow
+from database.api.whitelists import UsernameWhitelistRow
 from telegram import (
     InlineKeyboardButton, InlineKeyboardMarkup, User as TeleUser,
     ReplyKeyboardMarkup, KeyboardButton, WebAppInfo, Bot as TelegramBot
 )
 from database import api as _api
-from database.database import UserID, PollMetadata
 
 logger = logging.getLogger(__name__)
 
@@ -76,20 +75,20 @@ class UserRegistrationStatus(StrEnum):
 
 @dataclasses.dataclass
 class PollInfo(object):
-    metadata: PollMetadata
+    metadata: PollMetadataRow
     # description of each option within the poll
     poll_options: List[str]
     # numerical ranking of each option within the poll
     option_numbers: List[int]
 
     def __init__(
-        self, metadata: PollMetadata,
+        self, metadata: PollMetadataRow,
         poll_options: List[str], option_numbers: List[int]
     ):
         assert len(poll_options) == len(option_numbers)
         self.poll_options: List[str] = poll_options
         self.option_numbers: List[int] = option_numbers
-        self.metadata: PollMetadata = metadata
+        self.metadata: PollMetadataRow = metadata
 
     @property
     def max_options(self) -> int:
@@ -111,7 +110,7 @@ class PollService(object):
         self.config = config
         self.cache = RedisCacheManager()
         self.rcv_tally = RCVTally()
-        database.initialize_db(db_config=config.database)
+        initialize_db(db_config=config.database)
 
     @staticmethod
     def __get_telegram_token():
@@ -119,7 +118,7 @@ class PollService(object):
         # TODO: move methods using tele token to a separate class
         return config.telegram.bot_token
 
-    def generate_delete_token(self, user: Users):
+    def generate_delete_token(self, user: UserRow):
         stamp = int(time.time())
         hex_stamp = hex(stamp)[2:].upper()
         user_id = user.get_user_id()
@@ -130,7 +129,7 @@ class PollService(object):
         return f'{hex_stamp}:{short_signed_message}'
 
     def validate_delete_token(
-        self, user: Users, stamp: int, short_hash: str
+        self, user: UserRow, stamp: int, short_hash: str
     ) -> Result[bool, str]:
         current_stamp = int(time.time())
         if abs(current_stamp - stamp) > self.DELETION_TOKEN_EXPIRY:
@@ -359,7 +358,7 @@ class PollService(object):
                 ignore_voter_limit=ignore_voter_limit,
                 from_whitelist=from_whitelist
             )
-        except Polls.DoesNotExist:
+        except DoesNotExist:
             return Err(UserRegistrationStatus.POLL_NOT_FOUND)
         except _api.voters.VoterLimitReached:
             return Err(UserRegistrationStatus.VOTER_LIMIT_REACHED)
@@ -676,7 +675,7 @@ class PollService(object):
     def resolve_username_to_user_tele_ids(username: str) -> List[int]:
         try:
             matching_users = _api.users.user_select_by_username(username)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             return []
 
         user_tele_ids = [user.tele_id for user in matching_users]
@@ -1010,7 +1009,7 @@ class PollService(object):
 
         try:
             user = _api.users.user_get_by_tele_id(user_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             error_message.add(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return Err(error_message)
 

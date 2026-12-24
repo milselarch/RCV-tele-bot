@@ -7,7 +7,7 @@ use pyo3::types::{PyDict, PyModule};
 
 use rcv_db::pool::{self, PoolConfig};
 
-use crate::{pool_ref, RcvDbError, POOL};
+use crate::{pool_ref, with_conn, RcvDbError, POOL};
 
 /// Initialise the process-wide connection pool. Call once at startup.
 ///
@@ -53,6 +53,16 @@ pub fn pool_state(py: Python<'_>) -> PyResult<Py<PyDict>> {
     Ok(d.into())
 }
 
+/// Run a batch of SQL statements (semicolon separated) verbatim.
+///
+/// Only used for schema bootstrap (`database/schema.sql`) and test fixtures —
+/// the named API functions are the supported interface for everything else.
+#[pyfunction]
+pub fn execute_batch(py: Python<'_>, sql: &str) -> PyResult<()> {
+    let sql = sql.to_string();
+    with_conn(py, move |c| rcv_db::connection::execute_batch(c, &sql))
+}
+
 /// The crate's clock (`chrono::Utc::now().naive_utc()`), truncated to seconds.
 ///
 /// **Always UTC.** Every timestamp is stored as a UTC wall-clock value and read
@@ -70,6 +80,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(init_pool, m)?)?;
     m.add_function(wrap_pyfunction!(is_pool_initialised, m)?)?;
     m.add_function(wrap_pyfunction!(pool_state, m)?)?;
+    m.add_function(wrap_pyfunction!(execute_batch, m)?)?;
     m.add_function(wrap_pyfunction!(now, m)?)?;
     Ok(())
 }

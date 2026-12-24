@@ -1,7 +1,8 @@
 # Ranked Choice Voting Telegram Bot
 Ranked choice voting telegram bot - try it at [@ranked_choice_voting_bot](https://t.me/ranked_choice_voting_bot)   
 Bot and webapp backends were written in Python3.12 using the python-telegram-bot bot
-library, and the peewee SQL ORM. Voting webapp interface integration was written in 
+library, with all database access going through a Rust layer (`rcv_db`, diesel)
+exposed to Python by a pyo3 bridge. Voting webapp interface integration was written in 
 Typescript using React and [react-telegram-web-app](https://github.com/vkruglikov/react-telegram-web-app) components. 
 The actual poll result calculation logic has been moved to its
 own rust repo [https://github.com/milselarch/trie_rcv](https://github.com/milselarch/trie_rcv) that is 
@@ -146,13 +147,14 @@ Tear down everything including volumes with:
 docker compose -f .\docker-compose.mariadb.yml down -v
 ```
 
-### Migrations
+### Schema
 
-Migrations are handled using `peewee-migrations`
-1. Create a new migration  
-   `pw_migrate create --database mysql://rcv_user:YOUR_PASSWORD@localhost/ranked_choice_voting" --auto migrations/<MIGRATION_NAME>`
-2. Apply the migration  
-   `pw_migrate migrate --database mysql://rcv_user:YOUR_PASSWORD@localhost/ranked_choice_voting"`
+`database/schema.sql` is the single source of truth for the schema: the bot
+applies it at startup (`CREATE TABLE IF NOT EXISTS`, so it is idempotent) and
+the Rust integration tests replay it against a scratch database. There is no
+migration framework — to change a column, edit `database/schema.sql` and
+`rcv_db/src/schema.rs` together and apply the corresponding `ALTER TABLE` to
+existing deployments.
 
 
 ### Running unit tests
@@ -180,8 +182,8 @@ the real `RankedChoiceBot` application against:
   every outgoing Bot API call (so tests can assert on messages, keyboards,
   callback answers, invoices, etc.), returns Bot API-shaped responses, and
   supports injecting failures for error-handling tests.
-* by default, a throw-away SQLite database under `.test_run/`, or MariaDB
-  when `RCV_DB_BACKEND=rust` is set, and
+* a throw-away MariaDB database selected by `RCV_DB_TEST_URL` (see
+  `scripts/devdb.sh`), reached through the `rcv_db_py` pool, and
 * a generated test config under `.test_run/config/config.yml`. No developer
   `config/config.yml` is read or modified.
 
@@ -199,26 +201,23 @@ Run just the bot interaction tests with:
 (venv) $ python -m pytest unittests -v
 ```
 
-The SQLite adaptation in `test_telegram_server/harness.py` also relaxes a few
-MySQL-specific model details (for example `DEFAULT CHARSET` and
-`Polls.close_time` nullability) for the duration of a test only.
-
-To run the same interaction tests through the Rust database port, build
-`rcv_db_py` and start the dev MariaDB (see `scripts/devdb.sh`), then:
+To run them, build the `rcv_db_py` extension and start the dev MariaDB (see
+`scripts/devdb.sh`), then:
 
 ```shell
-(venv) $ RCV_DB_BACKEND=rust \
-    RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
-    TZ=UTC python -m pytest unittests -v
+(venv) $ RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
+    TZ=UTC python -m pytest unittests tests -v
 ```
 
-The harness initialises both the peewee models (used for test fixtures and
-assertions) and the `rcv_db_py` pool against the same MariaDB database. The
-database name must contain `test`; every table is truncated between tests.
+The harness opens the `rcv_db_py` pool against that database and applies
+`database/schema.sql`; the database name must contain `test` because every
+table is truncated between tests. `TZ=UTC` matters: every timestamp in the
+database is UTC.
 
 
 ### Database Schema
-Database ORM definition can be found in `database.py`
+The DDL lives in `database/schema.sql`; the Rust row definitions are in
+`rcv_db/src/schema.rs`
 
 ![Schema Image](https://raw.githubusercontent.com/milselarch/RCV-tele-bot/master/database/db-diagram.svg)
 

@@ -13,7 +13,7 @@ from typing import TypeVar, Type
 from telegram import LabeledPrice
 from abc import ABCMeta, abstractmethod
 
-from database.db_helpers import UserID
+from database import UserID
 from helpers.start_get_params import StartGetParams
 # from handlers.start_get_params import StartGetParams
 from helpers import constants, strings

@@ -1,14 +1,11 @@
 # Porting the DB layer to `rcv_db` (Rust)
 
-Status: **phases 2-4 complete, phase 5 pending** (payments, support tickets,
-both whitelists, both context-state stores, the pruning/time helpers, users,
-and the whole poll tree: polls, options, voters, vote rows, winners). Phases 2-4
-are dual-backend and covered by `tests/test_db_backend_parity.py`; every call
-site that used to run peewee queries — `bot.py`, `poll_service.py`,
-`handlers/*`, `helpers/rcv_tally.py`, `helpers/chat_contexts.py`,
-`tele_helpers.py` — now goes through `database/api/*`. What remains is phase 5:
-deleting the peewee implementations, the `RCV_DB_BACKEND` switch, the peewee
-models/migrations and the leftover db helpers.
+Status: **complete — all five phases done.** Peewee is gone: `database/api/*`
+calls the `rcv_db_py` bridge directly, `database/schema.sql` replaced the ORM
+models and `peewee-migrate` history, and the `RCV_DB_BACKEND` switch and the old
+`database/{database,users,payments,db_helpers,setup}.py` helpers were deleted.
+`tests/test_database.py` covers the api layer against a real MariaDB, and
+`unittests/` runs the whole bot against it.
 
 The goal is to move every database access in the Python bot onto the Rust
 `rcv_db` crate. Python must stop issuing SQL through peewee while keeping the
@@ -20,25 +17,27 @@ same behaviour, so the app is switched table-by-table behind a backend switch.
 python call site
       |  database.api.<submodule>.<function>(...)
       v
-database/api/__init__.py  --backend.is_rust()?-->  rcv_db_py (pyo3 bindings)
-      |                                                  |
-      +-------------- no -------------> peewee models   rcv_db (diesel)
+database/api/*.py  ---->  database.backend (pool, clock, execute_batch)
+      |
+      v
+rcv_db_py (pyo3 bindings)  ---->  rcv_db (diesel)
 ```
 
 * `database/api/` - one module per table group (`users`, `polls`, `options`,
   `voters`, `vote_rows`, `winners`, `whitelists`, `payments`, `contexts`,
-  `misc`).
-  Every module has a peewee implementation (calling the existing model
-  helpers, so behaviour is unchanged) and a Rust implementation that calls
-  `rcv_db_py` and converts the returned dicts into lightweight dataclasses.
-  The api layer is the **only** place that knows which backend is active.
-* `rcv_db_py` - thin pyo3 wrapper: opens an `rcv_db` connection per call,
-  converts values in and out, and maps `DbError` onto the same `Result`
-  error types the Python code already uses (`DatabaseErrors`, ...).
+  `misc`). Each function calls a named `rcv_db_py` function and converts the
+  returned rows into lightweight dataclasses; the api layer is the **only**
+  place that knows the bridge exists.
+* `database/backend.py` - the process-wide `r2d2` pool (`init` / `rust`), the
+  crate clock (`now`) and `execute_batch` (schema bootstrap + test fixtures).
+* `database/schema.py` + `database/schema.sql` - schema bootstrap and
+  DSN building.
+* `rcv_db_py` - thin pyo3 wrapper: borrows a pooled connection per call,
+  converts values in and out, and maps `DbError` onto `rcv_db_py` exceptions.
 * `rcv_db` - the diesel implementation of every query.
 
-Switch backend with `RCV_DB_BACKEND=rust` (default `peewee`). Connection
-parameters come from the existing config / `RCV_DB_TEST_URL`.
+Connection parameters come from the config (`database.name/user/password/host/
+port`) or `RCV_DB_URL` / `DATABASE_URL`; the tests use `RCV_DB_TEST_URL`.
 
 ## Phases
 
@@ -47,8 +46,8 @@ parameters come from the existing config / `RCV_DB_TEST_URL`.
 | 1 | `rcv_db` crate fixes (schema, errors, semantics), `rcv_db_py`, test DB + parity test harness | done |
 | 2 | leaf tables: payments + support tickets, chat/username whitelists, callback/message context state, timestamps + pruning | **done** |
 | 3 | users (lookup/upsert/get_or_create, `delete_account`, `prune_deleted_users`) | **done** |
-| 4 | polls, poll options, poll voters, vote rows, poll winners (incl. the tally flow and the poll-creation batch inserts) | **done** — api modules + every call site rewired |
-| 5 | delete the peewee implementations of the ported api modules and the `RCV_DB_BACKEND` switch, then remove the peewee models/migrations and the remaining db helpers | pending |
+| 4 | polls, poll options, poll voters, vote rows, poll winners (incl. the tally flow and the poll-creation batch inserts) | done — api modules + every call site rewired |
+| 5 | delete the peewee implementations of the ported api modules and the `RCV_DB_BACKEND` switch, then remove the peewee models/migrations and the remaining db helpers | **done** |
 
 ## Phase 2 notes
 
@@ -95,8 +94,9 @@ parameters come from the existing config / `RCV_DB_TEST_URL`.
 ## Phase 4 notes (api modules)
 
 `database/api/{polls,options,voters,vote_rows,winners}.py` follow the phase-2/3
-pattern: `backend.is_rust()` dispatch, immutable row dataclasses, and one
-function per call-site idiom.
+pattern — immutable row dataclasses and one function per call-site idiom (while
+both backends existed, each function also had a `backend.is_rust()` dispatch;
+phase 5 deleted the peewee side).
 
 * `polls.poll_create` takes `close_time` explicitly and writes every column
   (finding §1), so it works under `STRICT_TRANS_TABLES`; `poll_create_many`
@@ -150,7 +150,43 @@ function per call-site idiom.
   `payment_apply_voter_increase`, `poll_set_poll_status`), so handler code
   holds no locks across `await` points any more.
 
-## Findings while porting (pre-existing bugs, kept as-is for now)
+## Phase 5 notes (peewee removed)
+
+* `database/schema.sql` is now the single source of truth for the DDL. It was
+  moved from `rcv_db/tests/production_schema.sql` (the `mysqldump` of the tables
+  the peewee models created) and every statement is `CREATE TABLE IF NOT
+  EXISTS`. `database/schema.py::initialize_db` opens the pool and applies it, so
+  the bot still self-bootstraps on an empty database. The rust integration tests
+  `include_str!("../../../database/schema.sql")`, so both layers are checked
+  against the same DDL.
+* `database/backend.py` is rust-only: `init` / `rust` / `now` / `aio`, plus
+  `execute_batch(sql)`, the documented escape hatch the schema bootstrap and
+  test fixtures use (bot code never calls it).
+* One exception type: `database.errors.DoesNotExist` replaces every
+  `Users.DoesNotExist` / `Polls.DoesNotExist` / ... catch clause (13 call
+  sites), and the bridge's `rcv_db_py.NotFound` is translated into it.
+* `database/chat_context.py` keeps only the pydantic conversation-state
+  payloads (`SerializableChatContext`, `SerializableMessageContext`, both
+  enums); the two ORM models next to them are gone.
+* `database/db_helpers.py`'s `UserID` moved to `database/types.py`; the rest of
+  that module (`BoundRowFields`, `TypedModel`, `Empty`) had no meaning without
+  peewee and was deleted, together with `database/{database,users,payments,
+  setup,test_database}.py`, `migrations/`, `migrations.json` and the
+  `peewee*`/`SQLAlchemy`/`pymysql` requirements.
+* The test harness no longer boots SQLite or patches model metadata: it opens
+  the `rcv_db_py` pool against `RCV_DB_TEST_URL`, applies `database/schema.sql`
+  and empties the tables with `database.schema.truncate_all()` between cases.
+  The unit tests now assert through `database.api.*` (plus `execute_batch` for
+  fixtures the api deliberately does not expose, e.g. a `pollvoters` row with
+  `user_id IS NULL`).
+* `tests/test_db_backend_parity.py` became `tests/test_database.py`: same
+  assertions, one backend.
+
+## Findings while porting (pre-existing bugs, fixed at the call sites)
+
+The port is behaviour-preserving except where noted, so these were **not**
+silently changed in the middle of a phase. Both only bite when the database
+layer actually runs:
 
 The port is behaviour-preserving, so these were **not** silently changed.
 Both only bite when the database layer actually runs:
@@ -165,8 +201,9 @@ Both only bite when the database layer actually runs:
    A first-time save therefore fails before the follow-up `update_state` can
    run. The Rust path passes the encoded state into the insert instead.
 
-Decision: fix these at their call sites in phase 3/4 rather than changing
-`build_from_fields` semantics inside the porting phase.
+Decision: fixed at their call sites in phases 3-5 rather than changing
+`build_from_fields` semantics inside a porting phase; both fixes are gone with
+peewee itself now.
 
 ## Owner decisions (settled divergences)
 
@@ -182,9 +219,9 @@ deviations were reviewed and **approved**, so they are behaviour, not bugs:
    function and in the README's divergences section.
 2. **All timestamps are UTC, in both directions.** `connection::now()` is
    `chrono::Utc::now()`, truncated to whole seconds, and values are read back as
-   the naive `DATETIME` MariaDB holds. The python backend must therefore pass
-   UTC as well (`TZ=UTC` or timezone-aware datetimes); the peewee layer
-   forwards naive datetimes unchanged. Nothing may use server-side `NOW()`.
+   the naive `DATETIME` MariaDB holds. `database.backend.now()` is the same
+   clock, so there is only one source of "now" for cutoffs; nothing may use
+   server-side `NOW()`.
 3. **The port is an explicit argument to `connect` / `pool`**
    (`host, port, user, password, dbname`), never part of `host`; the DSN
    helpers (`connect_url`, `pool_url`) remain the escape hatch for IPv6

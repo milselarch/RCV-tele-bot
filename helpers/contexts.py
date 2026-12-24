@@ -3,7 +3,7 @@ import pydantic
 from abc import ABCMeta
 from result import Result, Err, Ok
 
-from database.db_helpers import UserID
+from database import UserID
 from helpers import strings
 from helpers.commands import Command
 from helpers.constants import POLL_MAX_OPTIONS

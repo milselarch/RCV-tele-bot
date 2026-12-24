@@ -8,6 +8,7 @@
 //! transaction becomes a savepoint automatically.
 
 use chrono::{NaiveDateTime, Timelike};
+use diesel::connection::SimpleConnection;
 use diesel::mysql::MysqlConnection;
 use diesel::prelude::*;
 
@@ -137,6 +138,25 @@ pub fn now() -> NaiveDateTime {
         .naive_utc()
         .with_nanosecond(0)
         .expect("0 is always a valid nanosecond value")
+}
+
+/// Run a batch of SQL statements exactly as given.
+///
+/// This is the **only** place the crate executes caller-supplied SQL, and it
+/// exists for schema bootstrap (`database/schema.sql`) and for test fixtures
+/// (truncating tables, backdating timestamps). Production queries are always
+/// built by diesel, never string-formatted.
+///
+/// MariaDB's protocol allows multi-statement batches, and diesel's
+/// `SimpleConnection::batch_execute` uses that, so a whole DDL file can be
+/// applied in one round trip. Statements are separated by `;`.
+pub fn execute_batch<C>(conn: &mut C, sql: &str) -> Result<()>
+where
+    C: ConnectionHandle + ?Sized,
+{
+    conn.as_mysql()
+        .batch_execute(sql)
+        .map_err(DbError::from)
 }
 
 /// Anything [`atomic`] can start a transaction on: a bare

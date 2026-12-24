@@ -1,19 +1,21 @@
--- Authoritative production schema for rcv_bot.
+-- Authoritative schema for the rcv_bot database.
 --
--- Generated with `mysqldump --no-data` from a MariaDB 11 instance whose tables
--- were created by the real python code path
--- (`database/setup.py::initialize_db` -> `create_tables(get_tables(), safe=True)`
--- after running migrations 001 and 002), then trimmed to the bare CREATE TABLE
--- statements.
+-- This file replaces the peewee models and `peewee-migrate` history: the
+-- Python bootstrap (`database/schema.py::initialize_db`) executes it with
+-- `CREATE TABLE IF NOT EXISTS`, and `rcv_db`'s integration tests drop every
+-- table and replay it, so both layers are exercised against the *production*
+-- column set, nullability, index and FK layout.
 --
--- Do not edit by hand: re-run the peewee bootstrap and regenerate instead.
+-- The statements were generated with `mysqldump --no-data` from a MariaDB
+-- instance whose tables were created by the original peewee models, then
+-- trimmed to the bare CREATE TABLE statements. When a column changes, edit
+-- this file and `rcv_db/src/schema.rs` together.
 --
--- The integration tests load this file, so they exercise the *production*
--- column set, nullability, index and FK layout rather than a DDL the crate
--- invented for itself.
+-- Every timestamp column is a plain `DATETIME` (whole seconds, no time zone).
+-- Both writers store UTC: see the time-zone contract in `rcv_db/README.md`.
 
 SET FOREIGN_KEY_CHECKS = 0;
-CREATE TABLE `callbackcontextstate` (
+CREATE TABLE IF NOT EXISTS `callbackcontextstate` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `user_id` bigint(20) NOT NULL,
   `chat_id` bigint(20) NOT NULL,
@@ -25,7 +27,7 @@ CREATE TABLE `callbackcontextstate` (
   CONSTRAINT `callbackcontextstate_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `chatwhitelist` (
+CREATE TABLE IF NOT EXISTS `chatwhitelist` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `poll_id` int(11) NOT NULL,
   `chat_id` bigint(20) NOT NULL,
@@ -36,7 +38,7 @@ CREATE TABLE `chatwhitelist` (
   CONSTRAINT `chatwhitelist_ibfk_1` FOREIGN KEY (`poll_id`) REFERENCES `polls` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `messagecontextstate` (
+CREATE TABLE IF NOT EXISTS `messagecontextstate` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `user_id` bigint(20) NOT NULL,
   `message_id` bigint(20) NOT NULL,
@@ -48,7 +50,7 @@ CREATE TABLE `messagecontextstate` (
   CONSTRAINT `messagecontextstate_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `payments` (
+CREATE TABLE IF NOT EXISTS `payments` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `user_id` bigint(20) NOT NULL,
   `telegram_payment_charge_id` varchar(255) NOT NULL,
@@ -63,7 +65,7 @@ CREATE TABLE `payments` (
   KEY `payments_telegram_payment_charge_id` (`telegram_payment_charge_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `polloptions` (
+CREATE TABLE IF NOT EXISTS `polloptions` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `poll_id` int(11) NOT NULL,
   `option_name` varchar(255) NOT NULL,
@@ -73,7 +75,7 @@ CREATE TABLE `polloptions` (
   CONSTRAINT `polloptions_ibfk_1` FOREIGN KEY (`poll_id`) REFERENCES `polls` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `polls` (
+CREATE TABLE IF NOT EXISTS `polls` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `desc` text NOT NULL,
   `close_time` datetime NOT NULL,
@@ -92,7 +94,7 @@ CREATE TABLE `polls` (
   CONSTRAINT `polls_ibfk_1` FOREIGN KEY (`creator_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `pollvoters` (
+CREATE TABLE IF NOT EXISTS `pollvoters` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `poll_id` int(11) NOT NULL,
   `user_id` bigint(20) DEFAULT NULL,
@@ -105,7 +107,7 @@ CREATE TABLE `pollvoters` (
   CONSTRAINT `pollvoters_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `pollwinners` (
+CREATE TABLE IF NOT EXISTS `pollwinners` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `poll_id` int(11) NOT NULL,
   `option_id` int(11) DEFAULT NULL,
@@ -116,7 +118,7 @@ CREATE TABLE `pollwinners` (
   CONSTRAINT `pollwinners_ibfk_2` FOREIGN KEY (`option_id`) REFERENCES `polloptions` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `supporttickets` (
+CREATE TABLE IF NOT EXISTS `supporttickets` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `info` text NOT NULL,
   `is_payment_support` tinyint(1) NOT NULL,
@@ -124,7 +126,7 @@ CREATE TABLE `supporttickets` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `usernamewhitelist` (
+CREATE TABLE IF NOT EXISTS `usernamewhitelist` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `username` varchar(255) NOT NULL,
   `poll_id` int(11) NOT NULL,
@@ -137,7 +139,7 @@ CREATE TABLE `usernamewhitelist` (
   CONSTRAINT `usernamewhitelist_ibfk_2` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `users` (
+CREATE TABLE IF NOT EXISTS `users` (
   `id` bigint(20) NOT NULL AUTO_INCREMENT,
   `tele_id` bigint(20) NOT NULL,
   `username` varchar(255) DEFAULT NULL,
@@ -149,7 +151,7 @@ CREATE TABLE `users` (
   KEY `users_username` (`username`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
-CREATE TABLE `voterankings` (
+CREATE TABLE IF NOT EXISTS `voterankings` (
   `id` int(11) NOT NULL AUTO_INCREMENT,
   `poll_voter_id` int(11) NOT NULL,
   `option_id` int(11) DEFAULT NULL,

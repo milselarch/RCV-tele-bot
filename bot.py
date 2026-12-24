@@ -28,8 +28,6 @@ from py_rcv import PyEliminationStrategies
 from tele_helpers import ModifiedTeleUpdate
 from helpers.special_votes import SpecialVotes
 from bot_middleware import track_errors, admin_only
-from database.database import UserID
-from database.db_helpers import EmptyField, Empty
 from handlers.chat_context_handlers import (
     ClosePollContextHandler, ContextHandlers
 )
@@ -53,8 +51,9 @@ from helpers.chat_contexts import (
     VoteChatContext, PaySupportChatContext, ClosePollChatContext,
     EditPollTitleChatContext
 )
-from database import Users
+from database import DoesNotExist, UserID
 from database import api as _api
+from database.api.users import UserRow
 from poll_service import PollService, UserRegistrationStatus, CallbackCommands
 from tele_helpers import TelegramHelpers
 
@@ -484,7 +483,7 @@ class RankedChoiceBot(PollService):
 
         creator_tele_id = creator_user.id
         assert isinstance(creator_tele_id, int)
-        user_entry: Users = update.user
+        user_entry: UserRow = update.user
         user_id = user_entry.get_user_id()
         raw_poll_creation_args = TelegramHelpers.read_raw_command_args(
             update, strip=False
@@ -602,7 +601,7 @@ class RankedChoiceBot(PollService):
             target_user = _api.users.user_get_by_tele_id(
                 target_user_tele_id
             )
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
@@ -655,7 +654,7 @@ class RankedChoiceBot(PollService):
 
         try:
             user = _api.users.user_get_by_tele_id(user_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
@@ -804,7 +803,7 @@ class RankedChoiceBot(PollService):
     async def insert_user_admin(self, update: ModifiedTeleUpdate, *_, **__):
         """
         Inserts a user with the given user_id and username into
-        the Users table
+        the UserRow table
         """
         message = update.message
         raw_text = message.text.strip()
@@ -883,7 +882,7 @@ class RankedChoiceBot(PollService):
     async def insert_user_admin(self, update: ModifiedTeleUpdate, *_, **__):
         """
         Inserts a user with the given user_id and username into
-        the Users table
+        the UserRow table
         """
         message = update.message
         raw_text = message.text.strip()
@@ -971,7 +970,7 @@ class RankedChoiceBot(PollService):
 
         try:
             user = _api.users.user_get_by_tele_id(user_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
@@ -1327,7 +1326,7 @@ class RankedChoiceBot(PollService):
 
             try:
                 user = _api.users.user_get_by_tele_id(user_tele_id)
-            except Users.DoesNotExist:
+            except DoesNotExist:
                 await message.reply_text(f'invalid user id: {user_tele_id}')
                 return False
 
@@ -1363,7 +1362,7 @@ class RankedChoiceBot(PollService):
         /vote 3 1 > 2 > 3
         """
         message = update.message
-        user_entry: Users = update.user
+        user_entry: UserRow = update.user
         raw_command_args = TelegramHelpers.read_raw_command_args(update)
         tele_user: TeleUser = message.from_user
         assert tele_user is not None
@@ -1499,7 +1498,7 @@ class RankedChoiceBot(PollService):
         if re.match(match_pattern, deletion_token) is None:
             return await update.message.reply_text('Invalid deletion token')
 
-        user: Users = update.user
+        user: UserRow = update.user
         user_id = user.get_user_id()
         assert isinstance(user_id, int)
         hex_stamp, short_hash = deletion_token.split(':')
@@ -1561,7 +1560,7 @@ class RankedChoiceBot(PollService):
 
         try:
             user = _api.users.user_get_by_tele_id(user_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
@@ -1635,7 +1634,7 @@ class RankedChoiceBot(PollService):
                 whitelisted_user = _api.users.user_get_by_id(
                     whitelisted_user_id
                 )
-            except Users.DoesNotExist:
+            except DoesNotExist:
                 not_voted_usernames.append(username)
                 continue
 
@@ -1682,7 +1681,7 @@ class RankedChoiceBot(PollService):
 
         try:
             user = _api.users.user_get_by_tele_id(user_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 

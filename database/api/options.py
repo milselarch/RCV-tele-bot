@@ -1,6 +1,6 @@
-"""Poll options (`database/database.py::PollOptions`).
+"""Poll options (`polloptions`).
 
-Phase 4 of the rcv_db port. Options are ordered by `option_number` everywhere:
+Options are ordered by `option_number` everywhere:
 the display order, the `/vote` number mapping and the tally all depend on it,
 so every function that returns more than one row sorts the same way on both
 backends.
@@ -12,12 +12,12 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from database import backend
-from database.database import PollOptions
+from database.errors import DoesNotExist
 
 
 @dataclass
 class PollOptionRow:
-    """Immutable snapshot of a `polloptions` row (peewee or rust)."""
+    """Immutable snapshot of a `polloptions` row."""
 
     id: int
     poll_id: int
@@ -37,64 +37,42 @@ class PollOptionRow:
 
 
 def poll_options_for_poll(poll_id: int) -> List[PollOptionRow]:
-    """`PollOptions.select().where(poll == poll_id).order_by(option_number)`.
+    """Every option of the poll, ordered by `option_number`.
 
     Ordered by `option_number`, not by insertion order.
     """
-    if backend.is_rust():
-        return [
-            PollOptionRow.from_row(row)
-            for row in backend.rust().poll_options_for_poll(poll_id)
-        ]
     return [
         PollOptionRow.from_row(row)
-        for row in PollOptions.select()
-        .where(PollOptions.poll == poll_id)
-        .order_by(PollOptions.option_number)
+        for row in backend.rust().poll_options_for_poll(poll_id)
     ]
 
 
 def poll_option_get(option_id: int) -> PollOptionRow:
-    """Fetch one option; raises `PollOptions.DoesNotExist`."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return PollOptionRow.from_row(rust.poll_option_get(option_id))
-        except rust.NotFound as e:
-            raise PollOptions.DoesNotExist(option_id) from e
-    row = PollOptions.get_or_none(PollOptions.id == option_id)
-    if row is None:
-        raise PollOptions.DoesNotExist(option_id)
-    return PollOptionRow.from_row(row)
+    """Fetch one option; raises `DoesNotExist`."""
+    rust = backend.rust()
+    try:
+        return PollOptionRow.from_row(rust.poll_option_get(option_id))
+    except rust.NotFound as e:
+        raise DoesNotExist(option_id) from e
 
 
 def poll_option_get_or_none(option_id: int) -> Optional[PollOptionRow]:
     try:
         return poll_option_get(option_id)
-    except PollOptions.DoesNotExist:
+    except DoesNotExist:
         return None
 
 
 def poll_options_batch_insert(poll_id: int, rows: Sequence[Sequence]) -> int:
-    """`PollOptions.batch_insert([...]).execute()`.
+    """Insert a poll's options in one statement.
 
-    `rows` is a sequence of `(option_name, option_number)`. Duplicate keys /
-    bad values surface as integrity errors on both backends.
+    `rows` is a sequence of `(option_name, option_number)`; duplicate keys or
+    bad values surface as `DatabaseError` from the `(id, ...)` constraints.
     """
     rows = [(str(name), int(number)) for name, number in rows]
     if not rows:
         return 0
-    if backend.is_rust():
-        return backend.rust().poll_options_batch_insert(poll_id, rows)
-    bound = [
-        PollOptions.build_from_fields(
-            poll_id=poll_id, option_name=name, option_number=number
-        )
-        for name, number in rows
-    ]
-    # see voters.poll_voters_batch_insert: peewee returns the first pk here
-    PollOptions.batch_insert(bound).execute()
-    return len(bound)
+    return backend.rust().poll_options_batch_insert(poll_id, rows)
 
 
 def poll_option_create(
@@ -102,9 +80,9 @@ def poll_option_create(
 ) -> PollOptionRow:
     """Insert a single option and return the stored row.
 
-    Both branches go through the batch-insert path (a batch of one), which is
-    the only insert production uses — `rcv_db` has no single-row variant, so
-    this keeps the two backends identical.
+    Goes through the batch-insert path (a batch of one): the bot always
+    inserts a poll's options as a set, so `rcv_db` has no separate single-row
+    variant.
     """
     poll_options_batch_insert(poll_id, [(option_name, option_number)])
     rows = [
@@ -116,7 +94,7 @@ def poll_option_create(
         )
     ]
     if not rows:
-        raise PollOptions.DoesNotExist(
+        raise DoesNotExist(
             f"option {option_name!r} ({option_number}) for poll {poll_id}"
         )
     return rows[-1]

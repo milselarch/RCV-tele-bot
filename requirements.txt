@@ -1,9 +1,5 @@
 python_telegram_bot==21.6
-SQLAlchemy==2.0.20
-peewee==3.16.3
-peewee-migrate==1.13.0
 PyYAML==6.0.1
-pymysql==1.1.1
 cryptography==43.0.1
 result~=0.13.1
 uvicorn==0.25.0
@@ -17,6 +13,5 @@ requests==2.31.0
 aioredlock==0.7.3
 redis==5.0.3
 pytest==8.3.3
-peewee-jsonfield==0.0.4
 pydantic_yaml==1.7.0
 overrides==7.7.0

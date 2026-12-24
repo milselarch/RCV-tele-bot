@@ -6,7 +6,8 @@ import json
 import time
 import unittest
 
-from database import PollVoters
+from database.api import users
+from database.api import voters as voters_api
 from poll_service import PollService
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
@@ -26,9 +27,7 @@ class TestWebAppVoting(BotTestCase):
         return creator, group, poll_id, message_id
 
     def user_db_id(self, user) -> int:
-        from database import Users
-
-        return Users.get(Users.tele_id == user.id).get_user_id()
+        return users.user_get_by_tele_id(user.id).get_user_id()
 
     def test_webapp_vote_rankings_and_registration(self):
         creator, group, poll_id, _ = self.make_group_poll()
@@ -43,7 +42,7 @@ class TestWebAppVoting(BotTestCase):
         self.assertIn(f"{poll_id}: 2 > 1", response.texts[0])
         self.assertIn("vote has been registered", response.last_text)
         self.assertTrue(
-            PollVoters.is_poll_voter(poll_id, self.user_db_id(voter))
+            voters_api.poll_voter_is_voter(poll_id, self.user_db_id(voter))
         )
 
     def test_webapp_vote_with_special_value(self):

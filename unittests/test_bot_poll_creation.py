@@ -5,8 +5,8 @@ from __future__ import annotations
 import datetime
 import unittest
 
-from database import Polls, PollOptions, PollVoters, UsernameWhitelist
 from database import api as _api
+from database.api import options, polls, users, voters, whitelists
 from helpers import constants
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
@@ -28,7 +28,7 @@ class TestPollCreation(BotTestCase):
         self.assertIn("1. Apple", response.texts[0])
         self.assertIn(f"Poll #{poll_id} created", response.last_text)
 
-        poll = Polls.get_by_id(poll_id)
+        poll = polls.poll_get(poll_id)
         self.assertEqual("Favourite fruit", poll.desc)
         self.assertTrue(poll.open_registration)
         self.assertEqual(2, poll.num_voters)
@@ -36,18 +36,13 @@ class TestPollCreation(BotTestCase):
             ["Apple", "Banana", "Cherry"],
             [
                 option.option_name
-                for option in PollOptions.select()
-                .where(PollOptions.poll == poll_id)
-                .order_by(PollOptions.option_number)
+                for option in options.poll_options_for_poll(poll_id)
             ],
         )
-        whitelisted = {
-            entry.username
-            for entry in UsernameWhitelist.select().where(
-                UsernameWhitelist.poll == poll_id
-            )
-        }
-        self.assertEqual({"alice", "bobby"}, whitelisted)
+        self.assertEqual(
+            {"alice", "bobby"},
+            set(whitelists.username_whitelist_usernames_for_poll(poll_id)),
+        )
 
     def test_create_group_poll_with_user_id_voters(self):
         creator = self.user(30_001, "creator")
@@ -57,11 +52,10 @@ class TestPollCreation(BotTestCase):
             question="Best colour",
             options=["Red", "Blue"],
         )
-        voters = PollVoters.select().where(PollVoters.poll == poll_id)
-        self.assertEqual(2, len(voters))
+        poll_voters = voters.poll_voters_with_users(poll_id)
+        self.assertEqual(2, len(poll_voters))
         self.assertEqual(
-            {30002, 30003},
-            {voter.user.tele_id for voter in voters},
+            {30002, 30003}, {user.tele_id for _row, user in poll_voters}
         )
 
     def test_create_private_poll(self):
@@ -70,13 +64,11 @@ class TestPollCreation(BotTestCase):
             creator=creator,
             voters=["@alice", "@bobby"],
         )
-        poll = Polls.get_by_id(poll_id)
+        poll = polls.poll_get(poll_id)
         self.assertFalse(poll.open_registration)
         self.assertIn(f"Poll #{poll_id}", response.texts[0])
 
     def test_group_poll_created_in_group_chat_is_auto_whitelisted(self):
-        from database import ChatWhitelist
-
         creator = self.user(30_005, "creator")
         group = self.group()
         poll_id, _ = self.create_poll(
@@ -85,7 +77,9 @@ class TestPollCreation(BotTestCase):
             question="Group question",
             options=["A option", "B option"],
         )
-        self.assertTrue(ChatWhitelist.is_whitelisted(poll_id, group.id))
+        self.assertTrue(
+            whitelists.chat_whitelist_is_whitelisted(poll_id, group.id)
+        )
 
     def test_create_poll_without_newline_is_rejected(self):
         creator = self.user(30_006, "creator")
@@ -191,11 +185,9 @@ class TestPollCreation(BotTestCase):
         self.assert_text_contains(response, "Whitelisted voters exceeds limit")
 
     def test_poll_creation_limit(self):
-        from database import Users
-
         creator = self.user(30_017, "creator")
         self.h.command(f"/{Command.START}", user=creator)
-        db_user = Users.get(Users.tele_id == creator.id)
+        db_user = users.user_get_by_tele_id(creator.id)
         for index in range(10):
             _api.polls.poll_create(
                 f"Seed poll {index}",
@@ -243,17 +235,16 @@ class TestPollCreation(BotTestCase):
         self.assertTrue(any("Poll #" in text for text in response.texts))
         self.assertIn("created", response.last_text)
 
-        poll = Polls.select().order_by(Polls.id.desc()).get()
+        poll_id = self.extract_poll_id(response)
+        poll = polls.poll_get(poll_id)
         self.assertEqual("Interactive question", poll.desc)
         self.assertTrue(poll.open_registration)
-        options = [
-            option.option_name
-            for option in PollOptions.select()
-            .where(PollOptions.poll == poll.id)
-            .order_by(PollOptions.option_number)
-        ]
         self.assertEqual(
-            ["First option", "Second option", "Third option"], options
+            ["First option", "Second option", "Third option"],
+            [
+                option.option_name
+                for option in options.poll_options_for_poll(poll_id)
+            ],
         )
 
     def test_interactive_private_poll_creation(self):
@@ -264,7 +255,7 @@ class TestPollCreation(BotTestCase):
         self.h.send("Private option B", user=creator)
         response = self.h.command(f"/{Command.DONE}", user=creator)
         self.assert_ok(response)
-        poll = Polls.select().order_by(Polls.id.desc()).get()
+        poll = polls.poll_get(self.extract_poll_id(response))
         self.assertEqual("Private question", poll.desc)
         self.assertFalse(poll.open_registration)
 
@@ -278,16 +269,16 @@ class TestPollCreation(BotTestCase):
         response = self.h.send("Same option", user=creator)
         self.assert_text_contains(response, "Enter poll option #2")
         self.h.send("Other option", user=creator)
-        self.h.command(f"/{Command.DONE}", user=creator)
+        response = self.h.command(f"/{Command.DONE}", user=creator)
 
-        poll = Polls.select().order_by(Polls.id.desc()).get()
-        options = [
-            option.option_name
-            for option in PollOptions.select().where(
-                PollOptions.poll == poll.id
-            )
-        ]
-        self.assertEqual(["Same option", "Other option"], options)
+        poll_id = self.extract_poll_id(response)
+        self.assertEqual(
+            ["Same option", "Other option"],
+            [
+                option.option_name
+                for option in options.poll_options_for_poll(poll_id)
+            ],
+        )
 
     def test_interactive_creation_rejects_empty_question(self):
         creator = self.user(30_023, "creator")

@@ -4,8 +4,8 @@ from typing import Type
 from handlers.chat_context_handlers import ContextHandlers
 from helpers.config_loader import BotConfig
 from poll_service import PollService
-from database import Users
 from database import api as _api
+from database.api.users import UserRow
 from helpers import strings
 from helpers.chat_contexts import extract_chat_context
 from tele_helpers import ModifiedTeleUpdate, TelegramHelpers
@@ -48,7 +48,7 @@ class StartVoteHandler(BaseMessageHandler):
 
         tele_user: TeleUser = message.from_user
         assert tele_user is not None
-        user: Users = update.user
+        user: UserRow = update.user
 
         user_id = user.get_user_id()
         view_poll_result = PollService.get_poll_message(

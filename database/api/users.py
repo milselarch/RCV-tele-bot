@@ -1,16 +1,13 @@
-"""Users.
+"""Users (`users`).
 
-Ports of the `Users` peewee call sites migrated in phase 3 of the rcv_db
-port (`docs/rcv_db_port_plan.md`): `tele_helpers.py` (middleware), `webapp.py`
-and the `bot.py` / `poll_service.py` account lookups, admin user creation,
-soft deletion, account deletion and the deleted-user prune.
+Account lookups (`tele_helpers.py` middleware, `webapp.py`, `bot.py`,
+`poll_service.py`), admin user creation, soft deletion, account deletion and
+the deleted-user prune.
 
-Rows come back as `UserRow`: a backend-neutral snapshot that exposes the small
-slice of the peewee model's interface the handlers actually use
-(`get_user_id`, `get_tele_id`, `is_deleted`, `get_subscription_tier`). That
-keeps `update.user` usable by every handler regardless of the backend, which
-matters because `ModifiedTeleUpdate.user` flows into code that is not migrated
-yet.
+Rows come back as `UserRow`: an immutable snapshot exposing the slice of the
+old model's interface the handlers use (`get_user_id`, `get_tele_id`,
+`is_deleted`, `get_subscription_tier`). `ModifiedTeleUpdate.user` is a
+`UserRow`, so every handler reads accounts the same way.
 """
 
 from __future__ import annotations
@@ -23,14 +20,14 @@ from typing import Iterable, List, Optional, Sequence
 from result import Err, Ok, Result
 
 from database import backend
-from database.database import Users
-from database.db_helpers import UserID
+from database.errors import DoesNotExist
 from database.subscription_tiers import SubscriptionTiers
+from database.types import UserID
 
 
 @dataclass
 class UserRow:
-    """Immutable snapshot of a `users` row (peewee or rust)."""
+    """Immutable snapshot of a `users` row."""
 
     id: int
     tele_id: int
@@ -68,50 +65,46 @@ class UserRow:
             return Err(e)
 
     def get_owned_polls(self):
-        """`Polls.get_owned_polls(self.get_user_id())` (any backend)."""
+        """Every poll this account created (oldest first)."""
         from database.api import polls
 
         return polls.poll_owned_polls(self.id)
 
 
 def _row(row) -> UserRow:
-    """Backend-neutral row snapshot (peewee model or rust `User`)."""
+    """Normalise a bridge row into a `UserRow`."""
     return UserRow.from_row(row)
 
 
 def user_get_by_tele_id(tele_id: int) -> UserRow:
-    """`Users.build_from_fields(tele_id=...).get()`.
+    """The account behind a telegram id.
 
-    Raises `Users.DoesNotExist` when there is no such user.
+    Raises `DoesNotExist` when the user has never started the bot.
     """
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return _row(rust.users_get_by_tele_id(tele_id))
-        except rust.NotFound as e:
-            raise Users.DoesNotExist(tele_id) from e
-    return _row(Users.build_from_fields(tele_id=tele_id).get())
+    rust = backend.rust()
+    try:
+        return _row(rust.users_get_by_tele_id(tele_id))
+    except rust.NotFound as e:
+        raise DoesNotExist(tele_id) from e
 
 
 def user_safe_get_by_tele_id(
     tele_id: int,
-) -> Result[UserRow, "Users.DoesNotExist"]:
-    """`Users.get_from_tele_id` — the `Result`-returning variant."""
+) -> Result[UserRow, DoesNotExist]:
+    """`user_get_by_tele_id` as a `Result` (the middleware's shape)."""
     try:
         return Ok(user_get_by_tele_id(tele_id))
-    except Users.DoesNotExist as e:
+    except DoesNotExist as e:
         return Err(e)
 
 
 def user_get_by_id(user_id: int) -> UserRow:
-    """`Users.build_from_fields(user_id=...).get()`; raises `DoesNotExist`."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return _row(rust.users_get_by_id(user_id))
-        except rust.NotFound as e:
-            raise Users.DoesNotExist(user_id) from e
-    return _row(Users.build_from_fields(user_id=user_id).get())
+    """The account with this database id; raises `DoesNotExist`."""
+    rust = backend.rust()
+    try:
+        return _row(rust.users_get_by_id(user_id))
+    except rust.NotFound as e:
+        raise DoesNotExist(user_id) from e
 
 
 # `get_by_user_id` reads better at some call sites.
@@ -122,154 +115,99 @@ def user_select(
     tele_id: Optional[int] = None,
     username: Optional[str] = None,
 ) -> List[UserRow]:
-    """`Users.build_from_fields(tele_id=..., username=...).select()`.
-
-    Unspecified fields are not filtered on.
-    """
-    if backend.is_rust():
-        return [
-            _row(row)
-            for row in backend.rust().users_select(
-                tele_id=tele_id, username=username
-            )
-        ]
-    conditions = []
-    if tele_id is not None:
-        conditions.append(Users.tele_id == tele_id)
-    if username is not None:
-        conditions.append(Users.username == username)
-    query = Users.select()
-    if conditions:
-        query = query.where(*conditions)
-    return [_row(row) for row in query]
+    """Accounts matching the given fields; unspecified fields are ignored."""
+    return [
+        _row(row)
+        for row in backend.rust().users_select(
+            tele_id=tele_id, username=username
+        )
+    ]
 
 
 def user_select_by_username(username: str) -> List[UserRow]:
     """Every user carrying this username (the index is not unique)."""
-    if backend.is_rust():
-        rust = backend.rust()
-        return [_row(row) for row in rust.users_select_by_username(username)]
-    return [
-        _row(row)
-        for row in Users.select().where(Users.username == username)
-    ]
+    rust = backend.rust()
+    return [_row(row) for row in rust.users_select_by_username(username)]
 
 
 def user_get_or_none_by_tele_id(tele_id: int) -> Optional[UserRow]:
-    """`user_get_by_tele_id` with peewee's `DoesNotExist` folded into `None`."""
+    """`user_get_by_tele_id` with `DoesNotExist` folded into `None`."""
     try:
         return user_get_by_tele_id(tele_id)
-    except Users.DoesNotExist:
+    except DoesNotExist:
         return None
 
 
 def user_ids_for_tele_ids(tele_ids: Sequence[int]) -> List[int]:
     """Database ids of the users with these telegram ids.
 
-    One `tele_id IN (...)` statement in both backends; telegram ids that have
-    no row are simply absent from the result, so the caller must compare
-    lengths if it needs "every id resolved".
+    One `tele_id IN (...)` statement; telegram ids that have no row are simply
+    absent from the result, so the caller must compare lengths if it needs
+    "every id resolved".
     """
     tele_ids = [int(tele_id) for tele_id in tele_ids]
     if not tele_ids:
         return []
-    if backend.is_rust():
-        return [row.id for row in backend.rust().users_select_by_tele_ids(
-            tele_ids
-        )]
-    query = Users.tele_id.in_(tele_ids)
-    return [user.id for user in Users.select().where(query)]
+    return [
+        row.id
+        for row in backend.rust().users_select_by_tele_ids(tele_ids)
+    ]
 
 
 def user_get_or_create(
     tele_id: int,
     username: Optional[str] = None,
 ) -> tuple[UserRow, bool]:
-    """`Users.build_from_fields(tele_id=..., username=...).get_or_create()`.
+    """Resolve an account by telegram id, creating it on first contact.
 
-    Like peewee, an existing row is returned untouched (`created=False`) even
-    when the supplied username differs.
+    Keyed on `tele_id` alone: an existing row is returned untouched
+    (`created=False`) even when the supplied username differs, which is what
+    the admin "user already exists" path expects.
     """
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            row, created = rust.users_get_or_create_by_tele_id(
-                tele_id, username
-            )
-        except rust.NotFound as e:  # pragma: no cover - defensive
-            raise Users.DoesNotExist(tele_id) from e
-        return _row(row), created
-    # Keyed on tele_id alone (the unique column), then create on miss.
-    # `BoundRowFields.get_or_create` would instead match on every supplied
-    # field and blow up on a duplicate key when an existing user carries a
-    # different username, while every caller expects "existing row wins".
-    try:
-        return _row(Users.build_from_fields(tele_id=tele_id).get()), False
-    except Users.DoesNotExist:
-        return user_create(tele_id, username), True
+    rust = backend.rust()
+    row, created = rust.users_get_or_create_by_tele_id(tele_id, username)
+    return _row(row), created
 
 
 def user_create(tele_id: int, username: Optional[str] = None) -> UserRow:
-    """`Users.build_from_fields(...).create()` (used by tests/helpers)."""
-    if backend.is_rust():
-        return _row(backend.rust().users_create(tele_id, username))
-    fields = {'tele_id': tele_id}
-    if username is not None:
-        fields['username'] = username
-    return _row(Users.build_from_fields(**fields).create())
+    """Insert an account directly (tests / admin tooling)."""
+    return _row(backend.rust().users_create(tele_id, username))
 
 
 def user_upsert_username(tele_id: int, username: str) -> UserRow:
-    """`insert().on_conflict(preserve=[tele_id], update={username})`.
+    """Create the account or set its username.
 
     A single `INSERT ... ON DUPLICATE KEY UPDATE username = ?`, so there is no
-    read-then-write window. This is both `bot.py` admin sites (the second one
-    passes `preserve=[Users.id]`, which is equivalent on MySQL).
+    read-then-write window.
     """
-    if backend.is_rust():
-        return _row(backend.rust().users_upsert_username(tele_id, username))
-    Users.build_from_fields(
-        tele_id=tele_id, username=username
-    ).insert().on_conflict(
-        preserve=[Users.tele_id],
-        update={Users.username: username}
-    ).execute()
-    return user_get_by_tele_id(tele_id)
+    return _row(backend.rust().users_upsert_username(tele_id, username))
 
 
 def user_update(user_id: int, **fields) -> UserRow:
-    """Partial update. `None` values mean "leave unchanged", except for the
-    nullable columns where the caller has to be explicit (see below)."""
-    if backend.is_rust():
-        return _row(backend.rust().users_update(user_id, **fields))
-    unknown = set(fields) - {
-        'username', 'credits', 'subscription_tier', 'deleted_at'
-    }
-    if unknown:
-        raise TypeError(f'unexpected user fields: {sorted(unknown)}')
-    user = Users.build_from_fields(user_id=user_id).get()
-    for key, value in fields.items():
-        setattr(user, key, value)
-    user.save()
-    return _row(user)
+    """Partial update: only the supplied columns are written.
+
+    `deleted_at` uses the double-`None` convention: omitted = leave alone,
+    `None` = clear the column, a datetime = set it.
+    """
+    return _row(backend.rust().users_update(user_id, **fields))
 
 
 def user_set_username(user_id: int, username: str) -> UserRow:
-    """`user.username = username; user.save()`."""
+    """Set the cached username."""
     return user_update(user_id, username=username)
 
 
 def user_soft_delete(
     user_id: int, when: Optional[datetime] = None
 ) -> UserRow:
-    """`user.deleted_at = now(); user.save()` — the `/delete` scheduling step."""
+    """Mark the account for deletion (the `/delete` scheduling step)."""
     return user_update(user_id, deleted_at=when or datetime.now())
 
 
 def user_delete_account(
     user, logger: Optional[logging.Logger] = None
 ) -> None:
-    """`Users.delete_account(logger)` — hard delete, one transaction.
+    """Hard delete the account (one transaction).
 
     Deletes the user's polls, unlinks (closed polls) or drops + counts
     (open polls) their registrations, unlinks username-whitelist rows and
@@ -279,54 +217,32 @@ def user_delete_account(
     tele_id = (
         user.tele_id if isinstance(user, UserRow) else user.get_tele_id()
     )
-    if backend.is_rust():
-        if logger is not None:
-            logger.warning(
-                f'Deleting user #{user_id} with tele_id #{tele_id}'
-            )
-        backend.rust().users_delete_account(tele_id)
-        if logger is not None:
-            logger.warning(
-                f'Deleted user #{user_id} with tele_id #{tele_id}'
-            )
-        return None
-    if logger is None:
-        # the peewee implementation logs through this logger
-        logger = logging.getLogger(__name__)
-    return Users.build_from_fields(user_id=user_id).get().delete_account(
-        logger
-    )
+    if logger is not None:
+        logger.warning(f'Deleting user #{user_id} with tele_id #{tele_id}')
+    backend.rust().users_delete_account(tele_id)
+    if logger is not None:
+        logger.warning(f'Deleted user #{user_id} with tele_id #{tele_id}')
 
 
 def user_prune_deleted_users(
     logger: Optional[logging.Logger] = None,
 ) -> Iterable[UserRow]:
-    """`Users.prune_deleted_users(logger)` — purge the deletion backlog."""
-    if backend.is_rust():
-        rows = [_row(row) for row in backend.rust().users_prune_deleted_users()]
-        if logger is not None:
-            for row in rows:
-                logger.warning(
-                    f'Deleted user #{row.id} with tele_id #{row.tele_id}'
-                )
-        return rows
-    if logger is None:
-        logger = logging.getLogger(__name__)
-    Users.prune_deleted_users(logger)
-    return []
+    """Purge accounts whose deletion grace period has expired."""
+    rows = [
+        _row(row) for row in backend.rust().users_prune_deleted_users()
+    ]
+    if logger is not None:
+        for row in rows:
+            logger.warning(
+                f'Deleted user #{row.id} with tele_id #{row.tele_id}'
+            )
+    return rows
 
 
 def user_batch_insert(rows) -> None:
-    """`Users.batch_insert([...]).execute()` — the one `on_conflict_ignore`
-    batch insert in the python codebase.
+    """Insert several accounts at once, ignoring duplicates.
 
     `rows` is a sequence of `(tele_id, username_or_None)`.
     """
     rows = [(int(tele_id), username) for tele_id, username in rows]
-    if backend.is_rust():
-        return backend.rust().users_batch_insert(rows)
-    bound = [
-        Users.build_from_fields(tele_id=tele_id, username=username)
-        for tele_id, username in rows
-    ]
-    return Users.batch_insert(bound).on_conflict_ignore().execute()
+    return backend.rust().users_batch_insert(rows)

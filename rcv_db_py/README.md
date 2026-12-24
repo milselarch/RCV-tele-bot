@@ -94,14 +94,16 @@ or a deadlock) as safe to replay; `DatabaseError` is not, since replaying a
 constraint violation just fails again.
 
 `NotFound` is deliberately narrow: `users_get_by_tele_id` raises it only when
-the row is genuinely absent, never when the query failed. During the peewee
-transition, wrap it where callers expect the old exception:
+the row is genuinely absent, never when the query failed. `database/api/*`
+translates it into `database.errors.DoesNotExist`, which is the exception the
+bot's call sites catch:
 
 ```python
+rust = backend.rust()
 try:
-    user = db.users_get_by_tele_id(tele_id)
-except db.NotFound:
-    raise Users.DoesNotExist
+    row = rust.users_get_by_tele_id(tele_id)
+except rust.NotFound as e:
+    raise DoesNotExist(tele_id) from e
 ```
 
 ## 5. API reference
@@ -241,10 +243,10 @@ FK access, no `to_dict()`.
 | `MessageContextState` | `id, user_id, message_id, context_type, state, last_updated_at` |
 | `VoterWithUser` | `voter: PollVoter`, `user: User | None` |
 
-Pure-logic members from the peewee models stay in python as dataclass
-properties: `is_deleted` and `num_active_voters` are provided on the row
-classes; anything else (subscription-tier caps, context JSON decoding) belongs
-in the python layer.
+Pure-logic helpers stay in python as methods/properties on the api dataclasses
+(`is_deleted`, `get_subscription_tier`, `num_active_voters`, ...); anything
+else (subscription-tier caps, context JSON decoding) belongs in the python
+layer.
 
 ## 7. Calling from async code
 
@@ -269,13 +271,13 @@ thread stalls every other handler. Size the executor to the pool's
 
 ## 8. What this layer does *not* do
 
-* **No migrations.** `diesel_migrations` was dropped; schema changes will be
-  `migrations/NNN_*.sql` plus a small `rcv_db_migrate` binary (still to be
-  written — the open blocker for a production deploy).
-* **No peewee compatibility objects.** `select()`, `filter()`,
-  `build_from_fields()`, `safe_get()`, `get_or_create()` and `.save()` have no
-  equivalent; each call site becomes one named function call. The mapping is
-  in [`docs/rust_db_migration_plan.md`](../docs/rust_db_migration_plan.md).
+* **No migrations.** The schema lives in `../database/schema.sql` and is
+  applied with `CREATE TABLE IF NOT EXISTS` at startup; a schema *change*
+  needs a hand-written `ALTER TABLE` for existing deployments.
+* **No query builder.** There is no `select()` / `filter()` /
+  `get_or_create()` equivalent; each call site is one named function. The
+  mapping is in
+  [`docs/rust_db_migration_plan.md`](../docs/rust_db_migration_plan.md).
 * **No cross-call transactions.** Every multi-statement transaction is already
   a single Rust function (`cast_vote`, `delete_account`, `set_poll_status`,
   `*_save_state`). A `with db.atomic():` block cannot be split across FFI

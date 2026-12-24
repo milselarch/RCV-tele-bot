@@ -1,13 +1,11 @@
-"""Backend-neutral data-access functions.
+"""Data-access functions: every query the bot runs.
 
-Every call site that used to talk to peewee directly goes through one of
-these modules instead; each function dispatches to peewee or to the rust
-bridge depending on `database.backend.BACKEND`.
+Bot code never issues SQL. Each module below owns one table group and calls
+the `rcv_db` bridge (`database.backend.rust()`) with named functions.
 
 * `payments`   - payments + support tickets (+ the paid voter-limit increase)
 * `contexts`   - callback / message conversation state
-* `whitelists` - chat + username whitelists (username entries come back as
-  `UsernameWhitelistRow` snapshots, not peewee rows)
+* `whitelists` - chat + username whitelists (`UsernameWhitelistRow` snapshots)
 * `misc`       - timestamps and pruning entry points
 * `users`      - account lookups, creation, updates, deletion
 * `polls`      - poll rows, ownership checks, counters, status flips
@@ -16,7 +14,7 @@ bridge depending on `database.backend.BACKEND`.
 * `vote_rows`  - vote rankings + the atomic vote-cast transaction
 * `winners`    - the tally cache (including the tie-vs-not-computed states)
 
-See ``docs/rcv_db_port_plan.md`` for the phase each module belongs to.
+See ``docs/rcv_db_port_plan.md`` for the history of this layout.
 """
 
 from . import (  # noqa: F401

@@ -5,12 +5,11 @@ from typing import Sequence
 from result import Err, Ok, Result
 from telegram import Message
 
-from database import Users
-from database import Users
+from database import UserID
 from database import api as _api
 from database.api.contexts import ContextStateRow
-from database.db_helpers import UserID
-from database.message_context_state import (
+from database.api.users import UserRow
+from database.chat_context import (
     SerializableMessageContext, MessageContextStateTypes
 )
 from helpers.constants import BLANK_ID
@@ -20,7 +19,7 @@ from tele_helpers import ModifiedTeleUpdate
 
 @dataclasses.dataclass
 class ExtractedMessageContext(object):
-    user: Users
+    user: UserRow
     message_context: "ContextStateRow"
     context_type: MessageContextStateTypes
 
@@ -35,7 +34,7 @@ def extract_message_context(
 ) -> Result[ExtractedMessageContext, ExtractMessageContextErrors]:
     query = update.callback_query
     message_id = query.message.message_id
-    user_entry: Users = update.user
+    user_entry: UserRow = update.user
 
     message_context = _api.contexts.message_context_get_for_message(
         user_entry.get_user_id(), message_id

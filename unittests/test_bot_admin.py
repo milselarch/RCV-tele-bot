@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import unittest
 
-from database import Payments, Polls, Users
+from database.api import payments, polls, users
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
 from helpers.commands import Command
@@ -17,7 +17,7 @@ class TestInsertAndLookupUsers(BotTestCase):
             f"/{Command.INSERT_USER_ADMIN} 60000 alice", user=self.h.sudo_user
         )
         self.assert_text_contains(response, "created")
-        user = Users.get(Users.tele_id == 60000)
+        user = users.user_get_by_tele_id(60000)
         self.assertEqual("alice", user.username)
 
     def test_insert_user_admin_with_at_prefix(self):
@@ -25,7 +25,7 @@ class TestInsertAndLookupUsers(BotTestCase):
             f"/{Command.INSERT_USER_ADMIN} 60001 @bobby", user=self.h.sudo_user
         )
         self.assert_text_contains(response, "created")
-        user = Users.get(Users.tele_id == 60001)
+        user = users.user_get_by_tele_id(60001)
         self.assertEqual("bobby", user.username)
 
     def test_insert_user_admin_existing_without_force(self):
@@ -46,7 +46,7 @@ class TestInsertAndLookupUsers(BotTestCase):
             user=self.h.sudo_user,
         )
         self.assert_text_contains(response, "replaced")
-        user = Users.get(Users.tele_id == 60003)
+        user = users.user_get_by_tele_id(60003)
         self.assertEqual("new_alice", user.username)
 
     def test_insert_user_admin_no_arguments(self):
@@ -62,8 +62,8 @@ class TestInsertAndLookupUsers(BotTestCase):
         self.assert_text_contains(response, "Invalid arguments")
 
     def test_lookup_from_username_admin(self):
-        Users.create(tele_id=60010, username="findme")
-        Users.create(tele_id=60011, username="findme")
+        users.user_create(60010, "findme")
+        users.user_create(60011, "findme")
         response = self.h.command(
             f"/{Command.LOOKUP_FROM_USERNAME_ADMIN} findme",
             user=self.h.sudo_user,
@@ -101,7 +101,7 @@ class TestVoteAdmin(BotTestCase):
 
     def test_vote_admin_with_username(self):
         creator, poll_id = self._make_poll()
-        Users.create(tele_id=61001, username="alice")
+        users.user_create(61001, "alice")
         response = self.h.command(
             f"/{Command.VOTE_ADMIN} @alice {poll_id}: 1 > 2",
             user=self.h.sudo_user,
@@ -110,7 +110,7 @@ class TestVoteAdmin(BotTestCase):
 
     def test_vote_admin_with_tele_id(self):
         creator, poll_id = self._make_poll()
-        Users.create(tele_id=61002, username="alice")
+        users.user_create(61002, "alice")
         response = self.h.command(
             f"/{Command.VOTE_ADMIN} #61002 {poll_id}: 2 > 1",
             user=self.h.sudo_user,
@@ -124,7 +124,7 @@ class TestVoteAdmin(BotTestCase):
             user=self.h.sudo_user,
         )
         self.assert_text_contains(response, "vote has been registered")
-        self.assertTrue(Users.select().where(Users.tele_id == 61003).exists())
+        self.assertIsNotNone(users.user_get_or_none_by_tele_id(61003))
 
     def test_vote_admin_no_user(self):
         response = self.h.command(
@@ -153,8 +153,8 @@ class TestVoteAdmin(BotTestCase):
         )
 
     def test_vote_admin_ambiguous_username(self):
-        Users.create(tele_id=61010, username="dupe")
-        Users.create(tele_id=61011, username="dupe")
+        users.user_create(61010, "dupe")
+        users.user_create(61011, "dupe")
         response = self.h.command(
             f"/{Command.VOTE_ADMIN} @dupe 1: 1", user=self.h.sudo_user
         )
@@ -178,7 +178,7 @@ class TestAdminPollStatus(BotTestCase):
         )
         self.assert_ok(response)
         self.assertIn(f"poll {poll_id} has been closed", response.last_text)
-        self.assertTrue(Polls.get_by_id(poll_id).closed)
+        self.assertTrue(polls.poll_get(poll_id).closed)
 
     def test_unclose_poll_admin(self):
         creator = self.user(62_001, "creator")
@@ -189,7 +189,7 @@ class TestAdminPollStatus(BotTestCase):
         )
         self.assert_ok(response)
         self.assertIn(f"poll {poll_id} has been unclosed", response.last_text)
-        self.assertFalse(Polls.get_by_id(poll_id).closed)
+        self.assertFalse(polls.poll_get(poll_id).closed)
 
     def test_close_poll_admin_without_id(self):
         response = self.h.command(
@@ -206,16 +206,15 @@ class TestAdminPollStatus(BotTestCase):
 
 class TestRefundAdmin(BotTestCase):
     def test_refund_success(self):
-        receipt = Payments.create(
-            user_id=1,
-            amount=5,
-            telegram_payment_charge_id="charge_123",
+        receipt = payments.payment_create(
+            1, 5, telegram_payment_charge_id="charge_123"
         )
         response = self.h.command(
             f"/{Command.REFUND_ADMIN} 60000 charge_123", user=self.h.sudo_user
         )
         self.assert_text_contains(response, "Payment refunded successfully")
-        self.assertIsNotNone(Payments.get_by_id(receipt.id).refunded_at)
+        refunded = payments.payment_get(receipt.id)
+        self.assertIsNotNone(refunded.refunded_at)
         refund_call = response.last_call("refundStarPayment")
         self.assertIsNotNone(refund_call)
         self.assertEqual(60000, int(refund_call.params["user_id"]))
@@ -224,11 +223,11 @@ class TestRefundAdmin(BotTestCase):
         )
 
     def test_refund_already_refunded(self):
-        Payments.create(
-            user_id=1,
-            amount=5,
-            telegram_payment_charge_id="charge_124",
-            refunded_at=datetime.datetime.now(),
+        already_refunded = payments.payment_create(
+            1, 5, telegram_payment_charge_id="charge_124"
+        )
+        payments.payment_update(
+            already_refunded.id, refunded_at=datetime.datetime.now()
         )
         response = self.h.command(
             f"/{Command.REFUND_ADMIN} 60000 charge_124", user=self.h.sudo_user

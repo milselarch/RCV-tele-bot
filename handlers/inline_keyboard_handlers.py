@@ -14,7 +14,8 @@ from typing import Optional, Type
 from telegram.ext import CallbackContext
 from bot_middleware import track_errors
 from database import api as _api
-from database.db_helpers import UserID
+from database import UserID
+from database.api.users import UserRow
 from helpers import constants, strings
 from helpers.chat_contexts import VoteChatContext
 from helpers.locks_manager import PollsLockManager
@@ -25,7 +26,7 @@ from tele_helpers import ModifiedTeleUpdate, TelegramHelpers
 from telegram import User as TeleUser, Message
 from json import JSONDecodeError
 
-from database import Users, SubscriptionTiers
+from database import DoesNotExist, SubscriptionTiers
 from helpers.message_contexts import (
     VoteMessageContext, extract_message_context, ExtractMessageContextErrors
 )
@@ -85,7 +86,7 @@ def _register_voter(
 
     try:
         user = _api.users.user_get(user_id)
-    except Users.DoesNotExist:
+    except DoesNotExist:
         return UserRegistrationStatus.USER_NOT_FOUND
 
     try:
@@ -214,7 +215,7 @@ class DeletePollMessageHandler(BaseMessageHandler):
         query = update.callback_query
         poll_id = int(callback_data['poll_id'])
         init_stamp = int(callback_data.get('stamp', 0))
-        user_entry: Users = update.user
+        user_entry: UserRow = update.user
         user_id = user_entry.get_user_id()
         message_id = query.message.message_id
         user_tele_id = query.message.from_user.id

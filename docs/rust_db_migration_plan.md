@@ -1,6 +1,6 @@
 # Migrating the python backend onto the rust database layer (`rcv_db`)
 
-Status (updated 2026-11-30, phases 2-4 done, phase 5 pending):
+Status (updated 2026-12-23, **all phases done — peewee removed**):
 
 * **phase 0 (map)** — done.
 * **phase 1 (extension skeleton)** — done. `rcv_db` is feature-complete and
@@ -11,9 +11,9 @@ Status (updated 2026-11-30, phases 2-4 done, phase 5 pending):
   row structs, a retryable `DbError::Connection` beside `DbError::Pool`, an
   explicit `port` parameter on `connect`/`pool`, and a documented UTC
   timestamp contract.
-* **phase 2 (leaf modules)** — done. `database/backend.py` (`RCV_DB_BACKEND`)
-  plus `database/api/{payments,contexts,whitelists,misc}.py`, all dual-backend,
-  covered by `tests/test_db_backend_parity.py`.
+* **phase 2 (leaf modules)** — done. `database/backend.py` plus
+  `database/api/{payments,contexts,whitelists,misc}.py`, covered by
+  `tests/test_database.py`.
 * **phase 3 (users)** — done. `database/api/users.py` plus every user call
   site (middleware, `bot.py` admin + `/delete`, `poll_service.py`, inline
   handlers).
@@ -24,10 +24,14 @@ Status (updated 2026-11-30, phases 2-4 done, phase 5 pending):
   application code issues peewee poll/option/voter/vote/winner queries any
   more; the transactions (registration, vote cast, poll status flip, the
   paid voter-limit increase) live in the api/rust layer.
-* **phase 5 (delete the peewee implementations + the backend switch)** —
-  pending: drop the peewee branches of `database/api/*`, delete the peewee
-  models/migrations and the `RCV_DB_BACKEND` switch, and remove the obsolete
-  `database/users.py` / `database/database.py` helpers.
+* **phase 5 (delete the peewee implementations + the backend switch)** — done.
+  `database/api/*` calls the bridge directly, `database/schema.sql` replaced the
+  models and `peewee-migrate`, `database/{database,users,payments,db_helpers,
+  setup,test_database}.py` and `migrations/` are deleted, and `RCV_DB_BACKEND`
+  is gone (the rust layer is the only backend). `database/backend.py` keeps the
+  pool, the crate clock and `execute_batch` (schema bootstrap + test fixtures);
+  `tests/test_db_backend_parity.py` became `tests/test_database.py`, and the
+  unittest harness runs against MariaDB through the same pool.
 
 ## 1. What actually has to change
 
@@ -112,7 +116,7 @@ bridge landing:
 | arbitrary-scope delete | `bot.py:1506` deletes polls by an admin-built query | **closed** — `polls::delete` (no ownership check; authorise in python) |
 | `Polls.get_or_none` | `bot.py:1498` | **closed** — `polls_get_or_none` maps `NotFound` to `None` |
 | `vote_rows` + option map assembly | `bot.py:689-715` | **closed for storage** — `options_for_poll` (ordered by `option_number`) + `rankings_for_poll` (ordered by `poll_voter_id, ranking`, joined, one call). The display map stays in python; ordering is now guaranteed by the query, not the caller |
-| migration story | `diesel_migrations` was dropped from `Cargo.toml`; peewee migrations disappear with peewee | **open — blocks production deploy, not development**: `migrations/NNN_*.sql` + a `rcv_db_migrate` binary (check/apply, schema-version table) |
+| migration story | `diesel_migrations` was dropped from `Cargo.toml`; the peewee history went with peewee | **closed for greenfield, intentionally small**: `database/schema.sql` is applied idempotently at startup (`CREATE TABLE IF NOT EXISTS`). Evolving an *existing* deployment still means hand-writing the `ALTER TABLE`s — no `rcv_db_migrate` binary, by choice (see the phase 5 note in `docs/rcv_db_port_plan.md`) |
 
 Everything else in the caller inventory already has an equivalent and is
 exported: `is_whitelisted`, `select_by_username`, `mark_voted`,
@@ -166,17 +170,16 @@ the semantics, not just the round trips; every call goes through the
 GIL-releasing `with_conn` wrapper, which is what makes `to_thread` safe
 (§7 of `rcv_db_py/README.md`).
 
-**Phase 2 — port the leaf modules (≈2 days). DONE.**
+**Phase 2 — port the leaf modules. DONE.**
 Order by fewest call sites and no transactions: `payments`,
 `supporttickets`, `contexts`, `whitelists`, then `types`/`constants` (pure
-data, trivial). Introduce `db_backend` on the python side: each ported helper
-exists twice (peewee and rust) behind `RCV_DB_BACKEND=peewee|rust`.
-*Exit:* both backends pass `database/test_database.py`; flipping the env var
-changes nothing observable.
+data, trivial). Each ported helper existed twice (peewee and rust) behind
+`RCV_DB_BACKEND=peewee|rust`.
+*Exit:* both backends passed the database tests; flipping the env var changed
+nothing observable.
 
-**Phase 3 — users / polls / votes (≈3–4 days, the risky one). IN PROGRESS
-(users done and wired; polls/options/voters/vote-rows/winners api modules in
-flight, call-site rewiring to follow).**
+**Phase 3 — users / polls / votes (the risky one). DONE**
+(users, polls, options, voters, vote rows, winners; every call site rewired).
 These carry the transactions, the `F()` counters and the tally path.
 Two sub-decisions:
 * Whole-transaction functions (`delete_account`, `cast_vote`,
@@ -198,17 +201,18 @@ be re-run after future schema changes.
 *Exit:* a full staging exercise (create poll → register voters → vote →
 tally → close → delete account) produces zero divergences across N runs.
 
-**Phase 5 — flip and observe (1 release).**
-`RCV_DB_BACKEND=rust` by default, peewee kept for rollback. Watch for
-`DbError::NotFound` rates (a spike means a semantic mismatch), pool timeouts,
-and query latency.
-*Exit:* one release with no DB-related regressions.
+**Phase 5 — flip and observe (1 release).** Superseded: there was never a
+dual-backend release. The api modules were ported function by function with the
+dual-backend switch in place, and flipping became deleting the switch.
 
-**Phase 6 — delete peewee (≈0.5 day).**
-Drop `peewee`/`peewee-migrate` from `pyproject.toml`, delete `database/`,
-point migrations at `rcv_db_migrate`, update README/deploy docs. Keep
-`docs/` differential harness for future work.
-*Exit:* `grep -r peewee` is empty; deploy script applies Rust migrations.
+**Phase 6 — delete peewee (done).** `peewee`/`peewee-migrate`/`SQLAlchemy`/
+`pymysql` are gone from `requirements.txt`, `database/{database,users,payments,
+db_helpers,setup,test_database}.py` and `migrations/` are deleted, the models'
+DDL lives on as `database/schema.sql`, and the docs/READMEs describe the Rust
+layer as the only one.
+*Exit:* `grep -r peewee --include=*.py` is empty (the remaining mentions in
+`docs/` and `rcv_db/README.md` are port history), and startup applies
+`database/schema.sql`.
 
 ## 5. Parity strategy
 
@@ -216,9 +220,9 @@ Three layers, in order of when they run:
 
 1. **Per-function tests in Rust** (already there: 32 integration tests against
    the production DDL fixture). These stay the ground truth for SQL semantics.
-2. **Backend-parameterised python tests**: every existing
-   `database/test_database.py` case runs twice (peewee, rust) and must pass
-   both.
+2. **Backend-parameterised python tests**: every `database/api` case ran twice
+   (peewee, rust) while both backends existed; with peewee deleted the same
+   assertions live on as `tests/test_database.py` against the real DDL.
 3. **Differential shadow reads** in staging (phase 4), which catch marshalling
    and semantic drift the unit tests cannot see.
 
@@ -233,7 +237,7 @@ Three layers, in order of when they run:
 | integer widths | `users.id`/`tele_id` are i64, `polls.id`/`payments.id` are i32 | rows expose i64 in python; ids pass through the pyo3 layer as `i64` and are range-checked in Rust (`DbError::Internal` on overflow) |
 | panics | a Rust panic in an FFI call aborts the interpreter if not caught | pyo3 converts panics into `PanicException`. `src/` has no `unwrap()` on caller input — only four `expect()`s on infallible chrono arithmetic (`now() ± backlog`) — so this is a guard-rail, not a live defect |
 | pool sizing per process | bot + handlers run in one process today, but multiple workers would multiply `max_size` | `PoolConfig.max_size` from env; document that N workers × max_size must stay under `max_connections` |
-| rollback | once data is written by the rust path, going back to peewee is only safe if the schema is unchanged | no schema changes in this migration *except* migrations ownership; keep `FOREIGN_KEY_CHECKS`/DDL identical (the fixture already proves DDL parity) |
+| rollback | peewee no longer exists, so "going back" means restoring `database/` and the ORM models | `database/schema.sql` is unchanged by the port (byte-identical table layout), so a rollback needs code only, not data |
 
 ## 7. Sequencing summary
 

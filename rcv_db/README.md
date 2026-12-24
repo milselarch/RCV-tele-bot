@@ -1,6 +1,6 @@
 # rcv_db
 
-Rust port of the rcv_bot database layer (python peewee → diesel/MySQL,
+Rust database layer for the rcv_bot (formerly python peewee → diesel/MySQL,
 targeting MariaDB for deployment).
 
 Query functions are free functions taking `&mut MysqlConnection` as their
@@ -119,32 +119,17 @@ The suite **fails** if `RCV_DB_TEST_URL` is unset (a skipped run must not look
 like a passing build) and refuses any database whose name is not `test` and does
 not end with `_test`, since it drops and recreates every table.
 
-The schema comes from `tests/production_schema.sql`, a `mysqldump --no-data` of
-a MariaDB instance whose tables were created by the real python path
-(`setup.py::initialize_db` → `create_tables(get_tables(), safe=True)` after
-migrations 001/002). It is the production DDL, not a DDL this crate invented,
-so column names, nullability, index and FK layout are exercised exactly as
-deployed.
+The schema comes from `../database/schema.sql` — the same file the python bot
+applies at startup (`database/schema.py::initialize_db`). It is a
+`mysqldump --no-data` of a database whose tables were created by the original
+python ORM path, so column names, nullability, index and FK layout are the
+production ones, not an invention of this crate. The test harness drops every
+table and replays the file, which means a drift between
+`rcv_db/src/schema.rs` and the deployed DDL fails here.
 
-The file was verified byte-for-byte identical to a fresh dump of a database
-built by that python path (peewee 4.5.3 against MariaDB 11.4), so the column
-order, index names, collation and inline `CHECK (special_value < 0)` are the
-real ones, not a plausible reconstruction. To regenerate:
-
-```
-python3 -m venv /tmp/pwvenv
-/tmp/pwvenv/bin/pip install peewee pymysql pydantic pydantic-yaml pytest result
-PYTHONPATH=/workspace/rcv_bot /tmp/pwvenv/bin/python -c '
-import pymysql; pymysql.install_as_MySQLdb()
-from database.setup import DB, database_proxy
-from database.database import get_tables
-db = DB(database="peewee_truth", user="rcv", password="rcv",
-        host="127.0.0.1", port=3307, charset="utf8mb4")
-database_proxy.initialize(db); database_proxy.connect()
-database_proxy.create_tables(get_tables(), safe=True)'
-mariadb-dump --no-data --skip-comments --skip-add-drop-table peewee_truth \
-  > tests/production_schema.sql
-```
+When a column changes, edit `database/schema.sql` **and**
+`rcv_db/src/schema.rs` in the same commit. (The file is historical now that
+peewee is gone: it is the *schema*, not a peewee artefact.)
 
 Coverage (33 tests) targets the defects found during review rather than only
 happy paths: strict-mode inserts with no DB defaults, `num_active_voters`,
@@ -170,8 +155,7 @@ It starts `mysqld` with `--socket=/tmp/rcvdev.sock --port=3307
 --skip-networking=0` (`my.cnf.d/mariadb-server.cnf` disables TCP by default,
 and the tests connect over `127.0.0.1`), then exports `RCV_DB_TEST_URL` plus the
 `RUSTUP_HOME` / `CARGO_HOME` / `PATH` / `RUSTFLAGS` shown below. `rcv_test` is
-the scratch database for this suite; `peewee_truth` (created by the python
-bootstrap above) is only needed when regenerating the fixture.
+the scratch database for this suite.
 
 The rust toolchain lives at `/workspace/.toolchain` and its binaries are not on
 `PATH`. Both the concrete toolchain bin and the `cargo/bin` rustup shim work
@@ -192,11 +176,9 @@ Every timestamp this crate writes is **UTC**, and values are read back as the
 naive `DATETIME` MariaDB holds — no conversion happens in either direction.
 Two obligations follow:
 
-- **The python backend must pass UTC too.** It shares these tables, and its
-  `datetime.datetime.now()` is host-local; run it with `TZ=UTC` (or switch it to
-  `datetime.datetime.now(datetime.timezone.utc)`). The peewee layer forwards
-  naive datetimes unchanged, exactly like this crate, so a mixed-zone pair of
-  writers silently skews every cutoff comparison.
+- **The python backend uses the same clock.** `database.backend.now()` is this
+  crate's `now()`, and `TZ=UTC` is assumed everywhere (the tests set it); a
+  local-time writer would skew every cutoff comparison.
 - **Do not use SQL time functions** (`NOW()`, `CURRENT_TIMESTAMP`) against these
   columns: they yield server-local time and reintroduce the same skew. Bind
   `connection::now()` instead.
@@ -232,8 +214,8 @@ bit-identical.
 5. **`VoteRankings` insert path validates "exactly one of `option_id` /
    `special_value`"** (`NewVoteRanking::new`), because the schema's
    `CHECK (special_value < 0)` cannot express it (it permits both being NULL).
-   The `database/api/vote_rows.py` peewee branch performs the same check so the
-   two backends reject the same inputs.
+   `database/api/vote_rows.py` documents the invariant (the bridge rejects it
+   before any row is written, inside the transaction).
 6. **Paid voter-limit increases are one transaction.**
    `payments::apply_voter_increase` raises `polls.max_voters` and sets
    `payments.processed` inside a single transaction, mirroring the
@@ -242,10 +224,10 @@ bit-identical.
 
 ## Known gaps
 
-- `VoteRankings.special_value`'s `CHECK (special_value < 0)` exists only if the
-  tables were created from the peewee models (`create_tables`); migration 001
-  does not declare it. The Rust side enforces the invariant in
-  `NewVoteRanking::new` instead of relying on the constraint.
-- `tests/production_schema.sql` is transcribed by hand from
-  `migrations/001_migrations.py` plus `database/*.py`; keep the two in sync when
-  the python models change.
+- `voterankings.special_value`'s `CHECK (special_value < 0)` is declared
+  inline in `database/schema.sql`, but the real enforcement is
+  `NewVoteRanking::new`: the constraint cannot express "exactly one of
+  `option_id` / `special_value`" (it permits both being NULL).
+- `database/schema.sql` is the hand-maintained DDL now (it was a dump while
+  peewee existed) and `rcv_db/src/schema.rs` mirrors it; keep the two in sync
+  when a column changes.

@@ -1,13 +1,9 @@
-"""Polls (`database/database.py::Polls`).
+"""Polls (`polls`).
 
-Phase 4 of the rcv_db port (``docs/rcv_db_port_plan.md``). Every function has
-both implementations — peewee and the rust bridge — so call sites can move over
-one at a time behind `RCV_DB_BACKEND`.
-
-Rows come back as `PollRow` / `PollMetadataRow`, backend-neutral snapshots that
-expose the slice of the peewee model the handlers use (`desc` / `question`,
-`closed`, `num_active_voters`, `get_creator_id`, ...). They are not live ORM
-objects: nothing lazy-loads and nothing can be `save()`d by accident.
+Rows come back as `PollRow` / `PollMetadataRow`: immutable snapshots exposing
+the slice of the old model the handlers use (`desc` / `question`, `closed`,
+`num_active_voters`, `creator_id`, ...). Nothing lazy-loads and nothing can be
+`save()`d by accident — writes are the explicit partial updates below.
 """
 
 from __future__ import annotations
@@ -18,9 +14,9 @@ from typing import List, Optional, Sequence
 
 from result import Err, Ok, Result
 
-from database import backend, db
-from database.database import PollMetadata, Polls, PollWinners
-from database.db_helpers import UserID
+from database import backend
+from database.errors import DoesNotExist
+from database.types import UserID
 
 #: Columns of a `polls` row, in the order the rust bridge exposes them.
 _POLL_FIELDS = (
@@ -56,7 +52,7 @@ _UPDATABLE = {
 
 @dataclass
 class PollRow:
-    """Immutable snapshot of a `polls` row (peewee or rust)."""
+    """Immutable snapshot of a `polls` row."""
 
     id: int
     desc: str
@@ -78,23 +74,23 @@ class PollRow:
             return row
         return cls(**{field: getattr(row, field) for field in _POLL_FIELDS})
 
-    # -- the peewee model interface the handlers actually use ----------------
+    # -- convenience accessors the handlers use -----------------------------
 
     @property
     def question(self) -> str:
-        """peewee stores the question in `desc`; `question` reads better."""
+        """The column is named `desc`, but it holds the question."""
         return self.desc
 
     @property
     def num_active_voters(self) -> int:
-        """`num_voters - deleted_voters` (peewee `Polls.num_active_voters`)."""
+        """Registered voters minus the ones that deleted their account."""
         return self.num_voters - self.deleted_voters
 
     def get_creator_id(self) -> UserID:
         return UserID(self.creator_id)
 
     def get_creator(self):
-        """`poll.get_creator()` — the creator's account row."""
+        """The creator's account row."""
         from database.api import users
 
         return users.user_get_by_id(self.creator_id)
@@ -108,9 +104,8 @@ class PollRow:
 class PollMetadataRow:
     """Read-only poll summary.
 
-    Mirrors peewee's `PollMetadata`, except that the raw counter is spelled
-    `num_voters` instead of `_num_voters` (the rust row exposes it publicly,
-    and `num_active_voters` is the number call sites actually want).
+    `num_voters` is the raw counter; `num_active_voters` is what call sites
+    actually want (`num_voters` includes voters who deleted their account).
     """
 
     id: int
@@ -132,20 +127,6 @@ class PollMetadataRow:
     def from_row(cls, meta) -> "PollMetadataRow":
         if isinstance(meta, cls):
             return meta
-        if isinstance(meta, PollMetadata):
-            # peewee's dataclass does not carry the timestamps.
-            return cls(
-                id=meta.id,
-                question=meta.question,
-                num_voters=meta._num_voters,
-                num_deleted=meta.num_deleted,
-                num_votes=meta.num_votes,
-                max_voters=meta.max_voters,
-                open_registration=meta.open_registration,
-                closed=meta.closed,
-                close_time=None,
-                open_time=None,
-            )
         return cls(
             id=meta.id,
             question=meta.question,
@@ -161,123 +142,98 @@ class PollMetadataRow:
 
 
 def _rust_poll_row(poll_id: int, fn_name: str, *args, **kwargs) -> PollRow:
-    """Call a rust write that returns the updated poll.
+    """Call a bridge write that returns the updated poll.
 
-    The bridge surfaces a missing row as `rcv_db_py.NotFound`; the peewee
-    branch raises `Polls.DoesNotExist` there, so normalise it.
+    The bridge surfaces a missing row as `rcv_db_py.NotFound`; callers
+    expect `DoesNotExist`, so normalise it.
     """
     rust = backend.rust()
     try:
         fn = getattr(rust, fn_name)
         return PollRow.from_row(fn(poll_id, *args, **kwargs))
     except rust.NotFound as e:
-        raise Polls.DoesNotExist(poll_id) from e
+        raise DoesNotExist(poll_id) from e
 
 
 # ------------------------------------------------------------------- reads --
 
 def poll_get(poll_id: int) -> PollRow:
-    """`Polls.build_from_fields(poll_id=...).get()`; raises `DoesNotExist`."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return PollRow.from_row(rust.polls_get(poll_id))
-        except rust.NotFound as e:
-            raise Polls.DoesNotExist(poll_id) from e
-    return PollRow.from_row(Polls.build_from_fields(poll_id=poll_id).get())
+    """Fetch one poll; raises `DoesNotExist`."""
+    rust = backend.rust()
+    try:
+        return PollRow.from_row(rust.polls_get(poll_id))
+    except rust.NotFound as e:
+        raise DoesNotExist(poll_id) from e
 
 
 def poll_get_or_none(poll_id: int) -> Optional[PollRow]:
-    """`Polls.get_or_none(Polls.id == poll_id)`."""
+    """Fetch one poll; None when it does not exist."""
     try:
         return poll_get(poll_id)
-    except Polls.DoesNotExist:
+    except DoesNotExist:
         return None
 
 
 def poll_get_or_none_by_creator(
     poll_id: int, creator_id: int
 ) -> Optional[PollRow]:
-    """`Polls.get_or_none((id == poll_id) & (creator == creator_id))`."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return PollRow.from_row(
-                rust.polls_get_as_creator(poll_id, creator_id)
-            )
-        except rust.NotFound:
-            return None
-    row = (
-        Polls.select()
-        .where((Polls.id == poll_id) & (Polls.creator == creator_id))
-        .first()
-    )
-    return None if row is None else PollRow.from_row(row)
+    """The poll, but only if this user created it; None otherwise."""
+    rust = backend.rust()
+    try:
+        return PollRow.from_row(
+            rust.polls_get_as_creator(poll_id, creator_id)
+        )
+    except rust.NotFound:
+        return None
 
 
 def poll_get_is_closed(poll_id: int) -> Result[bool, None]:
-    """`Polls.get_is_closed`: `Err(None)` when the poll does not exist."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return Ok(rust.polls_get_is_closed(poll_id))
-        except rust.NotFound:
-            return Err(None)
-    res = Polls.get_is_closed(poll_id)
-    if res.is_err():
+    """Whether the poll is closed: `Err(None)` when it does not exist."""
+    rust = backend.rust()
+    try:
+        return Ok(rust.polls_get_is_closed(poll_id))
+    except rust.NotFound:
         return Err(None)
-    return Ok(res.unwrap())
 
 
 def poll_get_as_creator(
     poll_id: int, user_id: int
-) -> Result[PollRow, "Polls.DoesNotExist"]:
-    """`Polls.get_as_creator` — ownership-checked read."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return Ok(
-                PollRow.from_row(rust.polls_get_as_creator(poll_id, user_id))
-            )
-        except rust.NotFound:
-            return Err(Polls.DoesNotExist(poll_id))
-    res = Polls.get_as_creator(poll_id, UserID(user_id))
-    if res.is_err():
-        return Err(Polls.DoesNotExist(poll_id))
-    return Ok(PollRow.from_row(res.unwrap()))
+) -> Result[PollRow, DoesNotExist]:
+    """Ownership-checked read: `Err(DoesNotExist)` when not the creator."""
+    rust = backend.rust()
+    try:
+        return Ok(
+            PollRow.from_row(rust.polls_get_as_creator(poll_id, user_id))
+        )
+    except rust.NotFound:
+        return Err(DoesNotExist(poll_id))
 
 
 def poll_read_poll_metadata(poll_id: int) -> PollMetadataRow:
-    """`Polls.read_poll_metadata`; raises `Polls.DoesNotExist`."""
-    if backend.is_rust():
-        rust = backend.rust()
-        try:
-            return PollMetadataRow.from_row(
-                rust.polls_read_poll_metadata(poll_id)
-            )
-        except rust.NotFound as e:
-            raise Polls.DoesNotExist(poll_id) from e
-    return PollMetadataRow.from_row(Polls.read_poll_metadata(poll_id))
+    """The poll's display metadata (question, counters, status).
+
+    Raises `DoesNotExist` for a missing poll.
+    """
+    rust = backend.rust()
+    try:
+        return PollMetadataRow.from_row(
+            rust.polls_read_poll_metadata(poll_id)
+        )
+    except rust.NotFound as e:
+        raise DoesNotExist(poll_id) from e
 
 
 def poll_owned_polls(user_id: int) -> List[PollRow]:
-    """`Polls.get_owned_polls(user_id)`."""
-    if backend.is_rust():
-        return [
-            PollRow.from_row(row)
-            for row in backend.rust().polls_owned_polls(user_id)
-        ]
+    """Every poll the user created, ordered by id."""
     return [
         PollRow.from_row(row)
-        for row in Polls.get_owned_polls(UserID(user_id))
+        for row in backend.rust().polls_owned_polls(user_id)
     ]
 
 
 def poll_count_polls_created(user_id: int) -> int:
-    """`Polls.count_polls_created(user_id)`."""
-    if backend.is_rust():
-        return backend.rust().polls_count_polls_created(user_id)
-    return Polls.count_polls_created(UserID(user_id))
+    """How many polls the user created (subscription limit check)."""
+    return backend.rust().polls_count_polls_created(user_id)
 
 
 # ------------------------------------------------------------------ writes --
@@ -297,83 +253,35 @@ def poll_create(
     at 0 unless `num_voters` is given).
 
     `close_time` is required because `polls.close_time` is `NOT NULL` without a
-    server-side default and `Polls.build_from_fields` cannot express it — the
-    peewee branch therefore writes the row explicitly rather than going through
-    the old helper (findings §1 in ``docs/rcv_db_port_plan.md``).
+    server-side default, so it can never be left to a column default.
     """
     open_time = open_time or backend.now()
-    if backend.is_rust():
-        return PollRow.from_row(
-            backend.rust().polls_create(
-                desc,
-                creator_id,
-                open_time,
-                close_time,
-                vote_algorithm=vote_algorithm,
-                open_registration=open_registration,
-                max_voters=max_voters,
-                auto_refill=auto_refill,
-                num_voters=num_voters,
-            )
+    return PollRow.from_row(
+        backend.rust().polls_create(
+            desc,
+            creator_id,
+            open_time,
+            close_time,
+            vote_algorithm=vote_algorithm,
+            open_registration=open_registration,
+            max_voters=max_voters,
+            auto_refill=auto_refill,
+            num_voters=num_voters,
         )
-    poll_id = Polls.insert(
-        desc=desc,
-        creator=creator_id,
-        open_time=open_time,
-        close_time=close_time,
-        closed=False,
-        vote_algorithm=vote_algorithm,
-        open_registration=open_registration,
-        auto_refill=auto_refill,
-        max_voters=max_voters,
-        num_voters=num_voters,
-        num_votes=0,
-        deleted_voters=0,
-    ).execute()
-    return poll_get(poll_id)
+    )
 
 
 def poll_create_many(rows: Sequence[Sequence]) -> int:
     """Batch-create polls.
 
     Each row is `(desc, creator_id, open_time, close_time, vote_algorithm,
-    open_registration, max_voters, auto_refill)` — one multi-row statement in
-    both backends. Returns the number of rows written.
+    open_registration, max_voters, auto_refill)` — one multi-row statement.
+    Returns the number of rows written.
     """
     rows = [tuple(row) for row in rows]
     if not rows:
         return 0
-    if backend.is_rust():
-        return backend.rust().polls_create_many(rows)
-    entries = [
-        {
-            "desc": desc,
-            "creator": creator_id,
-            "open_time": open_time,
-            "close_time": close_time,
-            "closed": False,
-            "vote_algorithm": vote_algorithm,
-            "open_registration": open_registration,
-            "auto_refill": auto_refill,
-            "max_voters": max_voters,
-            "num_voters": 0,
-            "num_votes": 0,
-            "deleted_voters": 0,
-        }
-        for (
-            desc,
-            creator_id,
-            open_time,
-            close_time,
-            vote_algorithm,
-            open_registration,
-            max_voters,
-            auto_refill,
-        ) in rows
-    ]
-    with db.atomic():
-        Polls.insert_many(entries).execute()
-    return len(entries)
+    return backend.rust().polls_create_many(rows)
 
 
 def poll_update(poll_id: int, **fields) -> PollRow:
@@ -385,82 +293,46 @@ def poll_update(poll_id: int, **fields) -> PollRow:
     unknown = set(fields) - _UPDATABLE
     if unknown:
         raise TypeError(f"unexpected poll fields: {sorted(unknown)}")
-    if backend.is_rust():
-        return _rust_poll_row(poll_id, "polls_update", **fields)
     if not fields:
         return poll_get(poll_id)
-    updated = Polls.update(**fields).where(Polls.id == poll_id).execute()
-    if updated == 0:
-        raise Polls.DoesNotExist(poll_id)
-    return poll_get(poll_id)
+    return _rust_poll_row(poll_id, "polls_update", **fields)
 
 
 def poll_set_closed(poll_id: int, closed: bool) -> PollRow:
-    """`Polls.update(closed=...).where(id == poll_id)`, single statement."""
-    if backend.is_rust():
-        return _rust_poll_row(poll_id, "polls_set_closed", closed=closed)
-    return poll_update(poll_id, closed=closed)
+    """Flip only `closed` (single statement, no read-modify-write)."""
+    return _rust_poll_row(poll_id, "polls_set_closed", closed=closed)
 
 
 def poll_set_poll_status(poll_id: int, closed: bool) -> PollRow:
-    """`bot.py::_set_poll_status` — flip `closed` and discard the cached
-    winner in one transaction: a reopened poll must not serve a stale
-    tally."""
-    if backend.is_rust():
-        return _rust_poll_row(
-            poll_id, "polls_set_poll_status", closed=closed
-        )
-    with db.atomic():
-        PollWinners.delete().where(PollWinners.poll == poll_id).execute()
-        updated = (
-            Polls.update(closed=closed).where(Polls.id == poll_id).execute()
-        )
-        if updated == 0:
-            raise Polls.DoesNotExist(poll_id)
-    return poll_get(poll_id)
+    """Flip `closed` and discard the cached winner in one transaction.
+
+    A reopened poll must not serve a stale tally."""
+    return _rust_poll_row(poll_id, "polls_set_poll_status", closed=closed)
 
 
 def poll_bump_num_voters(poll_id: int) -> None:
-    """`Polls.update(num_voters=Polls.num_voters + 1)`, no read/write race."""
-    if backend.is_rust():
-        return backend.rust().polls_bump_num_voters(poll_id)
-    Polls.update(num_voters=Polls.num_voters + 1).where(
-        Polls.id == poll_id
-    ).execute()
+    """Increment `num_voters` in place (no read-modify-write race)."""
+    return backend.rust().polls_bump_num_voters(poll_id)
 
 
 def poll_bump_num_votes(poll_id: int) -> None:
-    if backend.is_rust():
-        return backend.rust().polls_bump_num_votes(poll_id)
-    Polls.update(num_votes=Polls.num_votes + 1).where(
-        Polls.id == poll_id
-    ).execute()
+    """Increment `num_votes` in place."""
+    return backend.rust().polls_bump_num_votes(poll_id)
 
 
 def poll_bump_deleted_voters(poll_id: int) -> None:
-    if backend.is_rust():
-        return backend.rust().polls_bump_deleted_voters(poll_id)
-    Polls.update(deleted_voters=Polls.deleted_voters + 1).where(
-        Polls.id == poll_id
-    ).execute()
+    """Increment `deleted_voters` in place."""
+    return backend.rust().polls_bump_deleted_voters(poll_id)
 
 
 def poll_delete_owned(poll_id: int, creator_id: int) -> int:
     """Ownership-checked delete; returns the number of rows removed."""
-    if backend.is_rust():
-        return backend.rust().polls_delete_owned(poll_id, creator_id)
-    return (
-        Polls.delete()
-        .where((Polls.id == poll_id) & (Polls.creator == creator_id))
-        .execute()
-    )
+    return backend.rust().polls_delete_owned(poll_id, creator_id)
 
 
 def poll_delete(poll_id: int) -> int:
     """Delete by id with **no** ownership check (admin paths)."""
-    if backend.is_rust():
-        return backend.rust().polls_delete(poll_id)
-    return Polls.delete().where(Polls.id == poll_id).execute()
+    return backend.rust().polls_delete(poll_id)
 
 
 __all__ = [

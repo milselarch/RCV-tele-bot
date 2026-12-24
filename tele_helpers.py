@@ -7,7 +7,7 @@ from typing import (
     Callable, Coroutine, Any, Optional, List, Sequence
 )
 
-from database import Users
+from database import DoesNotExist
 from helpers import constants
 from helpers.chat_contexts import PollBuilderTemplate
 from result import Result, Err, Ok
@@ -31,9 +31,10 @@ from telegram import (
     Update as BaseTeleUpdate, User as TeleUser
 )
 
-from database.database import UserID
+from database import UserID
 from database import api as _api
 from database.api.polls import PollRow
+from database.api.users import UserRow
 from helpers.rcv_tally import RCVTally, GetPollWinnerInfo
 from helpers.redis_cache_manager import GetPollWinnerStatus
 from py_rcv import PyEliminationStrategies
@@ -318,7 +319,7 @@ class TelegramHelpers(object):
 
         try:
             user = _api.users.user_get_by_tele_id(tele_user.id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 
@@ -501,7 +502,7 @@ class TelegramHelpers(object):
 
     @staticmethod
     async def create_poll(
-        update: ModifiedTeleUpdate, user_entry: Users,
+        update: ModifiedTeleUpdate, user_entry: UserRow,
         context: ContextTypes.DEFAULT_TYPE,
         raw_poll_creation_args: str, open_registration: bool,
         whitelisted_chat_ids: Sequence[int] = ()
@@ -603,7 +604,7 @@ class TelegramHelpers(object):
 
         try:
             db_user = _api.users.user_get_by_tele_id(creator_tele_id)
-        except Users.DoesNotExist:
+        except DoesNotExist:
             await message.reply_text(f'UNEXPECTED ERROR: USER DOES NOT EXIST')
             return False
 

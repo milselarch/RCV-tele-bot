@@ -17,14 +17,15 @@ from helpers.message_buillder import MessageBuilder
 from helpers.modified_tele_update import ModifiedTeleUpdate
 from helpers.strings import POLL_OPTIONS_LIMIT_REACHED_TEXT
 
-from database.subscription_tiers import SubscriptionTiers
-from database.db_helpers import UserID
+from database import UserID
 from database import api as _api
 from database.api.contexts import ContextStateRow
 from database.api.polls import PollRow
-from database import (
-    ChatContextStateTypes, SerializableChatContext, Users
+from database.api.users import UserRow
+from database.chat_context import (
+    ChatContextStateTypes, SerializableChatContext
 )
+from database.subscription_tiers import SubscriptionTiers
 
 #: `polls.close_time` is NOT NULL, but the bot closes polls with the `closed`
 #: flag and never by expiry. New polls get a nominal one-day window so the
@@ -34,7 +35,7 @@ DEFAULT_POLL_WINDOW = datetime.timedelta(days=1)
 
 @dataclasses.dataclass
 class ExtractedChatContext(object):
-    user: Users
+    user: UserRow
     message_text: str
     chat_context: "ContextStateRow"
     context_type: ChatContextStateTypes
@@ -57,7 +58,7 @@ def extract_chat_context(
     update: ModifiedTeleUpdate
 ) -> Result[ExtractedChatContext, ExtractChatContextErrors]:
     message: Message = update.message
-    user_entry: Users = update.user
+    user_entry: UserRow = update.user
     assert isinstance(message.text, str)
     assert len(message.text) > 0
     message_text: str = message.text
@@ -153,10 +154,9 @@ class PollBuilderTemplate(object):
         """Insert the poll and everything that hangs off it.
 
         The statements are the same ones the pre-port code ran, in the same
-        order; only the peewee models are gone. NOTE: this is a multi-statement
-        sequence, so on the rust backend each statement is its own
-        transaction — a failure after `poll_create` leaves a poll without
-        options (see "phase 5 prerequisites" in ``docs/rcv_db_port_plan.md``).
+        order. NOTE: this is a multi-statement sequence and each statement is
+        its own transaction — a failure after `poll_create` leaves a poll
+        without options (see the findings in ``docs/rcv_db_port_plan.md``).
         """
         validate_res = self.validate_params()
         if validate_res.is_err():

@@ -1,14 +1,18 @@
-"""Backend parity tests: the same assertions, run against peewee and rust.
+"""Database layer tests: the api modules against a real MariaDB.
 
     RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
-        python -m pytest tests/test_db_backend_parity.py -q
-    RCV_DB_TEST_URL=... RCV_DB_BACKEND=rust python -m pytest ... -q
+        python -m pytest tests/test_database.py -q
 
-The schema is always created from the peewee models (i.e. the production
-DDL), never from the rust crate's own table definitions, so the rust layer
-is validated against the real schema.
+This is the suite that covers `database/api/*` and `database/schema.py`: every
+assertion goes through the same `rcv_db_py` bridge the bot uses, against the
+production DDL in `database/schema.sql` (never a DDL the tests invented), so
+column names, nullability and indexes are exercised exactly as deployed.
 
-The test fails (rather than skips) when `RCV_DB_TEST_URL` is unset, and it
+Fixtures that the api layer deliberately does not expose (a registration whose
+account was deleted, backdated timestamps) are written with
+`backend.execute_batch`, the documented escape hatch for test setup.
+
+The suite fails (rather than skips) when `RCV_DB_TEST_URL` is unset, and it
 refuses to run against a database whose name does not contain "test".
 """
 
@@ -20,7 +24,7 @@ from urllib.parse import urlparse
 
 import pytest
 
-from database import backend
+from database import backend, schema
 from database.api import (
     contexts,
     misc,
@@ -33,6 +37,7 @@ from database.api import (
     whitelists,
     winners,
 )
+from database.errors import DoesNotExist
 
 
 def _test_url() -> str:
@@ -55,78 +60,54 @@ def test_database():
     assert "test" in name.lower(), (
         f"refusing to run destructive tests against database {name!r}"
     )
-
-    from helpers.config_loader import DatabaseConfig
-    from database.database import initialize_db
-    from database.setup import DB
-
-    parsed = urlparse(url)
-    db = DB(
-        database=name,
-        user=parsed.username or "",
-        password=parsed.password or "",
-        host=parsed.hostname or "127.0.0.1",
-        port=parsed.port or 3306,
-        charset="utf8mb4",
-    )
-    initialize_db(
-        DatabaseConfig(
-            name=name,
-            user=parsed.username or "",
-            password=parsed.password or "",
-            host=parsed.hostname or "127.0.0.1",
-        ),
-        db=db,
-    )
-    if backend.is_rust():
-        backend.init(url, max_size=4)
+    backend.init(url, max_size=4)
+    backend.execute_batch(schema.schema_sql())
     return name
 
 
 @pytest.fixture(autouse=True)
 def clean_tables(test_database):
-    """Truncate every table before each test (FK order: children first)."""
-    from database.database import get_tables
-
-    for model in reversed(get_tables()):
-        model.delete().execute()
+    """Truncate every table before each test."""
+    schema.truncate_all()
     yield
-    for model in reversed(get_tables()):
-        model.delete().execute()
+    schema.truncate_all()
+
+
+def _exec(sql: str) -> None:
+    """Run SQL for a fixture the api layer does not expose."""
+    backend.execute_batch(sql)
 
 
 def _make_user(tele_id: int = 9_900_100_001) -> int:
-    from database.database import Users
-
-    return Users.build_from_fields(tele_id=tele_id).create().id
+    return users.user_create(tele_id).id
 
 
 def _make_poll(creator_id: int, **kwargs) -> int:
-    """Insert a poll row directly.
+    """Insert a poll row with the production column set.
 
-    `Polls.build_from_fields` does not expose `close_time`, which is NOT NULL
-    without a client-side default, so the production creation path cannot
-    insert a row under STRICT_TRANS_TABLES (see docs/rcv_db_port_plan.md).
-    The fixture therefore writes every column explicitly.
+    `close_time` is NOT NULL without a server-side default, so every fixture
+    has to supply one.
     """
-    from database.database import Polls
-
-    values = dict(
-        desc="parity poll",
-        close_time=backend.now() + datetime.timedelta(days=1),
-        open_time=backend.now(),
-        closed=False,
-        vote_algorithm=0,
-        open_registration=False,
-        auto_refill=False,
-        creator=creator_id,
-        max_voters=20,
-        num_voters=10,
-        num_votes=0,
-        deleted_voters=0,
+    closed = kwargs.pop("closed", False)
+    open_time = kwargs.pop("open_time", None) or backend.now()
+    close_time = kwargs.pop("close_time", None) or (
+        backend.now() + datetime.timedelta(days=1)
     )
-    values.update(kwargs)
-    return Polls.insert(**values).execute()
+    poll = polls.poll_create(
+        kwargs.pop("desc", "parity poll"),
+        creator_id,
+        close_time,
+        open_time=open_time,
+        vote_algorithm=kwargs.pop("vote_algorithm", 0),
+        open_registration=kwargs.pop("open_registration", False),
+        max_voters=kwargs.pop("max_voters", 20),
+        auto_refill=kwargs.pop("auto_refill", False),
+        num_voters=kwargs.pop("num_voters", 10),
+    )
+    assert not kwargs, f"unsupported poll fixture fields: {sorted(kwargs)}"
+    if closed:
+        polls.poll_set_closed(poll.id, True)
+    return poll.id
 
 
 # ---------------------------------------------------------------- payments --
@@ -164,17 +145,17 @@ def test_payment_roundtrip():
 
 
 def test_payment_prune_expired_drops_only_old_unpaid():
-    from database.database import Payments
-
     user_id = _make_user()
     old = payments.payment_create(user_id, 1)
     paid_old = payments.payment_create(user_id, 2)
     fresh = payments.payment_create(user_id, 3)
 
     stale = backend.now() - datetime.timedelta(days=7)
-    Payments.update(created_at=stale).where(
-        Payments.id.in_([old.id, paid_old.id])
-    ).execute()
+    _exec(
+        "UPDATE payments SET created_at = "
+        f"'{stale:%Y-%m-%d %H:%M:%S}' "
+        f"WHERE id IN ({old.id}, {paid_old.id})"
+    )
     payments.payment_update(paid_old.id, paid=True)
 
     payments.payment_prune_expired()
@@ -299,7 +280,6 @@ def test_message_context_delete_row_by_id():
 
 def test_prune_contexts_uses_strict_cutoff():
     """Both context pruners delete with a strict `last_updated_at < cutoff`."""
-    from database.database import CallbackContextState, MessageContextState
     from helpers import constants
 
     user_id = _make_user()
@@ -310,29 +290,30 @@ def test_prune_contexts_uses_strict_cutoff():
     )
     recent = backend.now()
 
-    CallbackContextState.insert(
-        user=user_id, chat_id=1, context_type=CALLBACK_TYPE, state="{}",
-        last_updated_at=stale,
-    ).execute()
-    CallbackContextState.insert(
-        user=user_id, chat_id=2, context_type=CALLBACK_TYPE, state="{}",
-        last_updated_at=recent,
-    ).execute()
-    MessageContextState.insert(
-        user=user_id, message_id=1, context_type="VOTE", state="{}",
-        last_updated_at=stale,
-    ).execute()
-    MessageContextState.insert(
-        user=user_id, message_id=2, context_type="VOTE", state="{}",
-        last_updated_at=recent,
-    ).execute()
+    for chat_id, stamp in ((1, stale), (2, recent)):
+        contexts.callback_context_save_state(
+            user_id, chat_id, CALLBACK_TYPE, "{}"
+        )
+        _exec(
+            "UPDATE callbackcontextstate SET last_updated_at = "
+            f"'{stamp:%Y-%m-%d %H:%M:%S}' WHERE chat_id = {chat_id}"
+        )
+    for message_id, stamp in ((1, stale), (2, recent)):
+        contexts.message_context_save_state(
+            user_id, message_id, "VOTE", "{}"
+        )
+        _exec(
+            "UPDATE messagecontextstate SET last_updated_at = "
+            f"'{stamp:%Y-%m-%d %H:%M:%S}' WHERE message_id = {message_id}"
+        )
 
     contexts.prune_expired_callback_contexts()
     contexts.prune_expired_message_contexts()
 
-    assert CallbackContextState.select().count() == 1
-    assert MessageContextState.select().count() == 1
-    assert CallbackContextState.get().chat_id == 2
+    assert contexts.callback_context_get_for_chat(user_id, 1) is None
+    assert contexts.callback_context_get_for_chat(user_id, 2) is not None
+    assert contexts.message_context_get_for_message(user_id, 1) is None
+    assert contexts.message_context_get_for_message(user_id, 2) is not None
 
 
 # -------------------------------------------------------------- whitelists --
@@ -361,18 +342,19 @@ def test_chat_whitelist_roundtrip():
 
 
 def test_chat_whitelist_batch_insert_rejects_duplicates():
-    """Python's batch inserts surface duplicate keys (only users uses ignore)."""
-    from database.database import ChatWhitelist
-
+    """Batch inserts surface duplicate keys (only users ignores conflicts)."""
     user_id = _make_user()
     poll_id = _make_poll(user_id)
 
     whitelists.chat_whitelist_batch_insert(poll_id, [1, 2, 3])
-    assert ChatWhitelist.select().where(ChatWhitelist.poll == poll_id).count() == 3
+    assert all(
+        whitelists.chat_whitelist_is_whitelisted(poll_id, chat_id)
+        for chat_id in (1, 2, 3)
+    )
 
     with pytest.raises(Exception):
         whitelists.chat_whitelist_batch_insert(poll_id, [3, 4])
-    assert ChatWhitelist.select().where(ChatWhitelist.poll == poll_id).count() == 3
+    assert not whitelists.chat_whitelist_is_whitelisted(poll_id, 4)
 
 
 def test_username_whitelist_roundtrip():
@@ -414,8 +396,6 @@ TELE_ID = 9_900_200_001
 
 
 def test_user_get_and_missing_tele_id():
-    from database.database import Users
-
     row = users.user_create(TELE_ID, username="alice")
     assert row.tele_id == TELE_ID
     assert row.credits == 0 and row.subscription_tier == 0
@@ -424,14 +404,14 @@ def test_user_get_and_missing_tele_id():
     assert users.user_get_by_tele_id(TELE_ID).id == row.id
     assert users.user_get_by_id(row.id).tele_id == TELE_ID
 
-    with pytest.raises(Users.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         users.user_get_by_tele_id(TELE_ID + 1)
-    with pytest.raises(Users.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         users.user_get_by_id(999_999_999)
 
 
 def test_user_get_or_create_is_idempotent_and_keeps_username():
-    """peewee's get_or_create returns an existing row untouched."""
+    """An existing row is returned untouched (`created=False`)."""
     row, created = users.user_get_or_create(TELE_ID, username="alice")
     assert created is True and row.username == "alice"
 
@@ -514,14 +494,12 @@ def test_user_soft_delete_then_prune():
     users.user_prune_deleted_users()
     assert users.user_get_by_tele_id(TELE_ID).is_deleted() is True
 
-    from database.database import Users
-
     old = backend.now() - datetime.timedelta(days=60)
-    Users.update(deleted_at=old).where(Users.id == row.id).execute()
+    users.user_update(row.id, deleted_at=old)
 
     users.user_prune_deleted_users()
 
-    with pytest.raises(Users.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         users.user_get_by_tele_id(TELE_ID)
     assert users.user_get_by_id(keep.id).tele_id == TELE_ID + 1
 
@@ -537,8 +515,6 @@ def test_user_batch_insert_ignores_duplicates():
 def test_user_delete_account_cascades_and_counts_deleted_voters():
     """open-poll registrations are dropped and deleted_voters incremented;
     closed-poll registrations keep the row with user_id NULLed."""
-    from database.database import PollVoters, Polls
-
     row, _ = users.user_get_or_create(TELE_ID, username="alice")
     creator, _ = users.user_get_or_create(TELE_ID + 1, username="creator")
     user_id = row.id
@@ -546,28 +522,25 @@ def test_user_delete_account_cascades_and_counts_deleted_voters():
     open_poll_id = _make_poll(creator.id, num_voters=1)
     closed_poll_id = _make_poll(creator.id, num_voters=1, closed=True)
 
-    PollVoters.insert(poll=open_poll_id, user=user_id, voted=False).execute()
-    PollVoters.insert(
-        poll=closed_poll_id, user=user_id, voted=False
-    ).execute()
+    voters.poll_voters_batch_insert(open_poll_id, [user_id])
+    voters.poll_voters_batch_insert(closed_poll_id, [user_id])
 
     users.user_delete_account(row)
 
-    assert PollVoters.select().where(PollVoters.user == user_id).count() == 0
+    assert voters.poll_voters_for_poll(open_poll_id) == []
 
-    open_poll = Polls.get(Polls.id == open_poll_id)
+    open_poll = polls.poll_get(open_poll_id)
     assert open_poll.deleted_voters == 1
     assert open_poll.num_voters == 1
 
-    closed_poll = Polls.get(Polls.id == closed_poll_id)
+    closed_poll = polls.poll_get(closed_poll_id)
     assert closed_poll.deleted_voters == 0
 
-    closed_registration = PollVoters.get(PollVoters.poll == closed_poll_id)
-    assert closed_registration.user is None
+    closed_registrations = voters.poll_voters_for_poll(closed_poll_id)
+    assert len(closed_registrations) == 1
+    assert closed_registrations[0].user_id is None
 
-    from database.database import Users
-
-    with pytest.raises(Users.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         users.user_get_by_tele_id(TELE_ID)
 
 
@@ -649,8 +622,6 @@ def test_poll_create_many_and_owned():
 
 
 def test_poll_ownership_and_partial_update():
-    from database.database import Polls
-
     creator = _make_user()
     other = _make_user(tele_id=9_900_100_002)
     poll = polls.poll_create(
@@ -661,9 +632,7 @@ def test_poll_ownership_and_partial_update():
     assert as_creator.is_ok() and as_creator.unwrap().id == poll.id
 
     denied = polls.poll_get_as_creator(poll.id, other)
-    assert denied.is_err() and isinstance(
-        denied.unwrap_err(), Polls.DoesNotExist
-    )
+    assert denied.is_err() and isinstance(denied.unwrap_err(), DoesNotExist)
     assert polls.poll_get_or_none_by_creator(poll.id, other) is None
     assert polls.poll_get_or_none_by_creator(poll.id, creator).id == poll.id
 
@@ -677,13 +646,11 @@ def test_poll_ownership_and_partial_update():
 
     with pytest.raises((TypeError, ValueError)):
         polls.poll_update(poll.id, nope="x")
-    with pytest.raises(Polls.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         polls.poll_update(999_999, desc="gone")
 
 
 def test_poll_counters_closed_and_status_flip():
-    from database.database import PollWinners
-
     creator = _make_user()
     poll = polls.poll_create(
         "counters", creator, backend.now() + datetime.timedelta(days=1)
@@ -701,10 +668,10 @@ def test_poll_counters_closed_and_status_flip():
     assert polls.poll_get_is_closed(poll.id).unwrap() is True
 
     winners.poll_winner_get_or_create(poll.id, None)
-    assert PollWinners.select().where(PollWinners.poll == poll.id).count() == 1
+    assert winners.poll_winner_read_id(poll.id).unwrap() is None
     reopened = polls.poll_set_poll_status(poll.id, False)
     assert reopened.closed is False
-    assert PollWinners.select().where(PollWinners.poll == poll.id).count() == 0
+    assert winners.poll_winner_read_id(poll.id).is_err()
 
     assert polls.poll_set_poll_status(poll.id, True).closed is True
 
@@ -731,8 +698,6 @@ def test_poll_delete_owned_and_admin_delete():
 # ----------------------------------------------------------------- options --
 
 def test_poll_options_are_ordered_and_addressable():
-    from database.database import PollOptions
-
     creator = _make_user()
     poll_id = _make_poll(creator)
 
@@ -753,7 +718,7 @@ def test_poll_options_are_ordered_and_addressable():
     assert options.poll_option_get(first.id) == first
     assert options.poll_option_get_or_none(first.id) == first
     assert options.poll_option_get_or_none(999_999) is None
-    with pytest.raises(PollOptions.DoesNotExist):
+    with pytest.raises(DoesNotExist):
         options.poll_option_get(999_999)
 
     single = options.poll_option_create(poll_id, "fourth", 4)
@@ -770,11 +735,10 @@ def test_poll_voter_registration_roundtrip():
     poll_id = _make_poll(creator)
 
     assert voters.poll_voter_is_voter(poll_id, voter_user) is False
-    import peewee
 
     missing = voters.poll_voter_get(poll_id, voter_user)
     assert missing.is_err()
-    assert isinstance(missing.unwrap_err(), peewee.DoesNotExist)
+    assert isinstance(missing.unwrap_err(), DoesNotExist)
 
     row, created = voters.poll_voter_get_or_create(poll_id, voter_user)
     assert created is True and row.user_id == voter_user and row.voted is False
@@ -795,34 +759,34 @@ def test_poll_voter_registration_roundtrip():
 
 
 def test_poll_voters_batch_insert_rejects_duplicates():
-    from database.database import PollVoters
-
     creator = _make_user()
     a = _make_user(tele_id=9_900_100_003)
     b = _make_user(tele_id=9_900_100_004)
     poll_id = _make_poll(creator)
 
     assert voters.poll_voters_batch_insert(poll_id, [a, b]) == 2
-    assert PollVoters.select().where(PollVoters.poll == poll_id).count() == 2
+    assert len(voters.poll_voters_for_poll(poll_id)) == 2
 
     with pytest.raises(Exception):
         voters.poll_voters_batch_insert(poll_id, [b, _make_user(
             tele_id=9_900_100_005
         )])
-    assert PollVoters.select().where(PollVoters.poll == poll_id).count() == 2
+    assert len(voters.poll_voters_for_poll(poll_id)) == 2
     assert voters.poll_voters_batch_insert(poll_id, []) == 0
 
 
 def test_poll_voters_with_users_handles_missing_accounts():
-    from database.database import PollVoters
-
     creator = _make_user()
     linked = _make_user(tele_id=9_900_100_003)
     poll_id = _make_poll(creator)
 
     voters.poll_voters_batch_insert(poll_id, [linked])
-    # a closed poll keeps the registration after the account is deleted
-    PollVoters.insert(poll=poll_id, user=None, voted=True).execute()
+    # a closed poll keeps the registration after the account is deleted; that
+    # row (user_id NULL) is not producible through the api, so insert it here
+    _exec(
+        "INSERT INTO pollvoters (poll_id, user_id, voted) "
+        f"VALUES ({poll_id}, NULL, 1)"
+    )
 
     pairs = voters.poll_voters_with_users(poll_id)
     assert len(pairs) == 2
@@ -835,8 +799,6 @@ def test_poll_voters_with_users_handles_missing_accounts():
 # -------------------------------------------------------------- vote rows --
 
 def test_vote_cast_replaces_rankings_and_counts_first_vote_only():
-    from database.database import PollVoters, Polls, VoteRankings
-
     creator = _make_user()
     voter_user = _make_user(tele_id=9_900_100_003)
     poll_id = _make_poll(creator)
@@ -849,9 +811,9 @@ def test_vote_cast_replaces_rankings_and_counts_first_vote_only():
         [(first.id, None, 0), (None, -1, 1)],
     )
     assert is_first is True
-    assert PollVoters.get_by_id(voter.id).voted is True
-    assert Polls.get_by_id(poll_id).num_votes == 1
-    assert VoteRankings.select().count() == 2
+    assert voters.poll_voter_get(poll_id, voter_user).unwrap().voted is True
+    assert polls.poll_get(poll_id).num_votes == 1
+    assert len(vote_rows.vote_rankings_for_poll(poll_id)) == 2
 
     # re-casting replaces (not appends) and does not double count
     is_first_again = vote_rows.vote_cast(
@@ -860,7 +822,7 @@ def test_vote_cast_replaces_rankings_and_counts_first_vote_only():
         [(second.id, None, 0), (first.id, None, 1), (None, -2, 2)],
     )
     assert is_first_again is False
-    assert Polls.get_by_id(poll_id).num_votes == 1
+    assert polls.poll_get(poll_id).num_votes == 1
     stored = vote_rows.vote_rankings_for_poll(poll_id)
     assert [(r.option_id, r.special_value, r.ranking) for r in stored] == [
         (second.id, None, 0), (first.id, None, 1), (None, -2, 2)
@@ -913,15 +875,13 @@ def test_vote_rankings_are_ordered_by_voter_then_rank():
 # ----------------------------------------------------------------- winners --
 
 def test_poll_winner_states_roundtrip():
-    from database.database import PollWinners
-
     creator = _make_user()
     poll_id = _make_poll(creator)
     option = _make_poll_options(poll_id, ["alpha"])[0]
 
     never = winners.poll_winner_read_id(poll_id)
     assert never.is_err()
-    assert isinstance(never.unwrap_err(), PollWinners.DoesNotExist)
+    assert isinstance(never.unwrap_err(), DoesNotExist)
 
     tie = winners.poll_winner_get_or_create(poll_id, None)
     assert tie.option_id is None
@@ -930,14 +890,12 @@ def test_poll_winner_states_roundtrip():
 
     stored = winners.poll_winner_get_or_create(poll_id, option.id)
     assert stored.id == tie.id and stored.option_id == option.id
-    assert PollWinners.select().where(PollWinners.poll == poll_id).count() == 1
     assert winners.poll_winner_read_id(poll_id).unwrap() == option.id
 
     # overwriting is idempotent rather than a second row
     assert winners.poll_winner_get_or_create(poll_id, None).option_id is None
     assert winners.poll_winner_read_id(poll_id).unwrap() is None
-    assert PollWinners.select().where(PollWinners.poll == poll_id).count() == 1
-
+    # ... which the delete counts below prove: two rows would return 2
     assert winners.poll_winner_delete(poll_id) == 1
     assert winners.poll_winner_delete(poll_id) == 0
     assert winners.poll_winner_read_id(poll_id).is_err()
