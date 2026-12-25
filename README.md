@@ -162,12 +162,25 @@ existing deployments.
 
 
 ### Running unit tests
-Unit tests live in `unittests/` and need the `py_rcv` Rust extension
-built (setup step 5).
+Unit tests live in `unittests/` (bot behaviour) and `tests/` (database +
+algorithm layers). The bot-interaction tests need both Rust extensions (setup
+step 5) **and** a throw-away MariaDB, because the database layer is the only
+one there is: the harness refuses to run without one rather than silently
+skipping.
+
+The quickest way to get everything locally is the dev-database bootstrap,
+which installs the MariaDB client headers, starts a server on `:3307` and
+exports the two variables below:
 
 ```shell
-(venv) $ python -m pytest unittests -v
+$ . scripts/devdb.sh          # RCV_DB_TEST_URL + TZ=UTC are set for you
+(venv) $ python -m pytest unittests tests/test_database.py -v
 ```
+
+CI (`.github/workflows/unittests.yml`) does the same thing with a `mariadb:11.4`
+service container and `RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3306/rcv_test`;
+the database name must contain `test` because every table is truncated between
+cases. `TZ=UTC` matters too: every timestamp in the database is UTC.
 
 Run a single test file:
 ```shell
