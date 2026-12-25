@@ -3,7 +3,9 @@
 use std::time::Duration;
 
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyModule};
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::gen_stub_pyfunction;
+use pyo3::types::PyModule;
 
 use rcv_db::pool::{self, PoolConfig};
 
@@ -12,6 +14,7 @@ use crate::{pool_ref, with_conn, RcvDbError, POOL};
 /// Initialise the process-wide connection pool. Call once at startup.
 ///
 /// `url` is a DSN such as `mysql://user:pass@127.0.0.1:3306/rcv_bot`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (url, max_size=10, min_idle=None, connection_timeout=30.0, idle_timeout=600.0, max_lifetime=1800.0, test_on_check_out=true))]
 pub fn init_pool(
@@ -38,25 +41,28 @@ pub fn init_pool(
 }
 
 /// `True` once [`init_pool`] has succeeded.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn is_pool_initialised() -> bool {
     POOL.get().is_some()
 }
 
 /// Pool statistics, for health endpoints and tests.
+#[gen_stub_pyfunction]
 #[pyfunction]
-pub fn pool_state(py: Python<'_>) -> PyResult<Py<PyDict>> {
+pub fn pool_state() -> PyResult<std::collections::HashMap<String, u32>> {
     let stats = pool_ref()?.state();
-    let d = PyDict::new(py);
-    d.set_item("connections", stats.connections)?;
-    d.set_item("idle_connections", stats.idle_connections)?;
-    Ok(d.into())
+    Ok(std::collections::HashMap::from([
+        ("connections".to_string(), stats.connections as u32),
+        ("idle_connections".to_string(), stats.idle_connections as u32),
+    ]))
 }
 
 /// Run a batch of SQL statements (semicolon separated) verbatim.
 ///
 /// Only used for schema bootstrap (`database/schema.sql`) and test fixtures —
 /// the named API functions are the supported interface for everything else.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn execute_batch(py: Python<'_>, sql: &str) -> PyResult<()> {
     let sql = sql.to_string();
@@ -71,6 +77,7 @@ pub fn execute_batch(py: Python<'_>, sql: &str) -> PyResult<()> {
 /// cutoffs compare `now()` against stored values, and a local-time writer
 /// skews them by its UTC offset. The MariaDB server's own `time_zone` does not
 /// matter as long as nothing uses `NOW()` / `CURRENT_TIMESTAMP` in SQL.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn now() -> chrono::NaiveDateTime {
     rcv_db::connection::now()
@@ -84,3 +91,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(now, m)?)?;
     Ok(())
 }
+
+define_stub_info_gatherer!(stub_info);

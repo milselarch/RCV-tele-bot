@@ -1,6 +1,8 @@
 //! ChatWhitelist / UsernameWhitelist (`whitelists.rs` in `rcv_db`).
 
 use pyo3::prelude::*;
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::gen_stub_pyfunction;
 use pyo3::types::PyModule;
 
 use rcv_db::models::{NewChatWhitelist, NewUsernameWhitelist};
@@ -9,6 +11,7 @@ use rcv_db::whitelists;
 use crate::rows::{ChatWhitelist, UsernameWhitelist};
 use crate::with_conn;
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn chat_whitelist_get_or_create(
     py: Python<'_>,
@@ -19,6 +22,7 @@ pub fn chat_whitelist_get_or_create(
         .map(|(w, created)| (ChatWhitelist::from(&w), created))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn chat_whitelist_is_whitelisted(
     py: Python<'_>,
@@ -28,6 +32,7 @@ pub fn chat_whitelist_is_whitelisted(
     with_conn(py, move |c| whitelists::is_whitelisted(c, poll_id, chat_id))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn chat_whitelist_get(
     py: Python<'_>,
@@ -38,6 +43,7 @@ pub fn chat_whitelist_get(
         .map(|w| ChatWhitelist::from(&w))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn chat_whitelist_batch_insert(
     py: Python<'_>,
@@ -56,12 +62,14 @@ pub fn chat_whitelist_batch_insert(
 }
 
 /// `ChatWhitelist.get(...).delete_instance()` -> whether a row was removed.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn chat_whitelist_delete(py: Python<'_>, poll_id: i32, chat_id: i64) -> PyResult<bool> {
     with_conn(py, move |c| whitelists::remove(c, poll_id, chat_id))
 }
 
 /// `rows` is a list of `(username, user_id_or_None)`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_batch_insert(
     py: Python<'_>,
@@ -79,6 +87,7 @@ pub fn username_whitelist_batch_insert(
     with_conn(py, move |c| whitelists::usernamewhitelist_batch_insert(c, &rows))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_usernames_for_poll(
     py: Python<'_>,
@@ -87,6 +96,7 @@ pub fn username_whitelist_usernames_for_poll(
     with_conn(py, move |c| whitelists::usernames_for_poll(c, poll_id))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_rows_for_poll(
     py: Python<'_>,
@@ -96,6 +106,7 @@ pub fn username_whitelist_rows_for_poll(
         .map(|rows| rows.iter().map(UsernameWhitelist::from).collect())
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_get(
     py: Python<'_>,
@@ -108,6 +119,7 @@ pub fn username_whitelist_get(
 }
 
 /// Resolve, creating an unlinked entry if absent -> `(row, created)`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_get_or_create(
     py: Python<'_>,
@@ -121,6 +133,7 @@ pub fn username_whitelist_get_or_create(
     .map(|(w, created)| (UsernameWhitelist::from(&w), created))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn username_whitelist_set_user_id(
     py: Python<'_>,
@@ -145,3 +158,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(username_whitelist_set_user_id, m)?)?;
     Ok(())
 }
+
+define_stub_info_gatherer!(stub_info);

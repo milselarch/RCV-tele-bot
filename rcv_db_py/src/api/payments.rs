@@ -1,6 +1,8 @@
 //! Payments and support tickets (`payments.rs` in `rcv_db`).
 
 use pyo3::prelude::*;
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::gen_stub_pyfunction;
 use pyo3::types::{PyDict, PyModule};
 
 use rcv_db::models::{NewPayment, NewSupportTicket, PaymentUpdate};
@@ -11,6 +13,7 @@ use crate::{check_keys, get_opt, get_tri, with_conn};
 
 /// Create an unpaid payment. Pass the charge id + payload when known, so no
 /// empty strings are stored.
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (user_id, amount, telegram_payment_charge_id="", invoice_payload=""))]
 pub fn payment_create(
@@ -29,12 +32,14 @@ pub fn payment_create(
     with_conn(py, move |c| payments::create(c, &new)).map(|p| Payment::from(&p))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn payment_get(py: Python<'_>, payment_id: i32) -> PyResult<Payment> {
     with_conn(py, move |c| payments::get(c, payment_id)).map(|p| Payment::from(&p))
 }
 
 /// `Payments.build_from_fields(telegram_payment_charge_id=...).safe_get()`
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn payment_get_by_charge_id(py: Python<'_>, charge_id: &str) -> PyResult<Payment> {
     let charge_id = charge_id.to_string();
@@ -42,6 +47,7 @@ pub fn payment_get_by_charge_id(py: Python<'_>, charge_id: &str) -> PyResult<Pay
         .map(|p| Payment::from(&p))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (payment_id, **kwargs))]
 pub fn payment_update(
@@ -76,6 +82,7 @@ pub fn payment_update(
 
 /// Raise a poll's voter limit and mark the receipt processed, atomically.
 /// Returns `(initial_max_voters, new_max_voters, receipt)`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn payment_apply_voter_increase(
     py: Python<'_>,
@@ -90,17 +97,20 @@ pub fn payment_apply_voter_increase(
 }
 
 /// Drop unrefunded payments older than `2 x RECEIPT_VALIDITY_BACKLOG`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn payment_prune_expired(py: Python<'_>) -> PyResult<()> {
     with_conn(py, payments::prune_expired)
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn payment_list_by_user(py: Python<'_>, user_id: i64) -> PyResult<Vec<Payment>> {
     with_conn(py, move |c| payments::list_by_user(c, user_id))
         .map(|rows| rows.iter().map(Payment::from).collect())
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (info, is_payment_support=false, resolved=false))]
 pub fn support_ticket_create(
@@ -118,12 +128,14 @@ pub fn support_ticket_create(
         .map(|t| SupportTicket::from(&t))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn support_ticket_get(py: Python<'_>, ticket_id: i64) -> PyResult<SupportTicket> {
     with_conn(py, move |c| payments::get_support_ticket(c, ticket_id))
         .map(|t| SupportTicket::from(&t))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (resolved=None))]
 pub fn support_ticket_list(
@@ -147,3 +159,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(support_ticket_list, m)?)?;
     Ok(())
 }
+
+define_stub_info_gatherer!(stub_info);

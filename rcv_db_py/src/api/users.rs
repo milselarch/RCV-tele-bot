@@ -1,6 +1,8 @@
 //! `database/users.py` equivalents.
 
 use pyo3::prelude::*;
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::gen_stub_pyfunction;
 use pyo3::types::{PyDict, PyModule};
 
 use rcv_db::models::{NewUser, UserUpdate};
@@ -9,12 +11,14 @@ use rcv_db::users;
 use crate::rows::User;
 use crate::{check_keys, get_opt, get_tri, with_conn};
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_get_by_tele_id(py: Python<'_>, tele_id: i64) -> PyResult<User> {
     with_conn(py, |c| users::get_by_tele_id(c, tele_id)).map(|u| User::from(&u))
 }
 
 /// `get_or_create` -> `(user, created)`. Atomic (`INSERT IGNORE` + re-select).
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (tele_id, username=None))]
 pub fn users_get_or_create_by_tele_id(
@@ -27,12 +31,14 @@ pub fn users_get_or_create_by_tele_id(
 }
 
 /// Fetch by primary key.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_get_by_id(py: Python<'_>, user_id: i64) -> PyResult<User> {
     with_conn(py, |c| users::get_by_id(c, user_id)).map(|u| User::from(&u))
 }
 
 /// Insert (peewee `Users.create`).
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (tele_id, username=None))]
 pub fn users_create(
@@ -45,6 +51,7 @@ pub fn users_create(
 }
 
 /// `Users.build_from_fields(tele_id=..., username=...).select()`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (tele_id=None, username=None))]
 pub fn users_select(
@@ -57,6 +64,7 @@ pub fn users_select(
 }
 
 /// Atomic upsert: inserts with defaults, or updates the username in place.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_upsert_username(
     py: Python<'_>,
@@ -67,6 +75,7 @@ pub fn users_upsert_username(
 }
 
 /// All users with this username (the column is not unique by design).
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_select_by_username(py: Python<'_>, username: &str) -> PyResult<Vec<User>> {
     with_conn(py, |c| users::select_by_username(c, username))
@@ -75,6 +84,7 @@ pub fn users_select_by_username(py: Python<'_>, username: &str) -> PyResult<Vec<
 
 /// Partial update. Each kwarg is optional; `None` means "leave unchanged" for
 /// non-nullable columns and `deleted_at=None` means "set to NULL".
+#[gen_stub_pyfunction]
 #[pyfunction]
 #[pyo3(signature = (user_id, **kwargs))]
 pub fn users_update(
@@ -96,6 +106,7 @@ pub fn users_update(
 }
 
 /// Delete the account and its polls atomically (see `users::delete_account`).
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_delete_account(py: Python<'_>, tele_id: i64) -> PyResult<()> {
     with_conn(py, move |c| {
@@ -105,6 +116,7 @@ pub fn users_delete_account(py: Python<'_>, tele_id: i64) -> PyResult<()> {
 }
 
 /// Purge accounts soft-deleted longer than `DELETE_USERS_BACKLOG` ago.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_prune_deleted_users(py: Python<'_>) -> PyResult<Vec<User>> {
     with_conn(py, users::prune_deleted_users)
@@ -112,6 +124,7 @@ pub fn users_prune_deleted_users(py: Python<'_>) -> PyResult<Vec<User>> {
 }
 
 /// Users whose telegram id is in `tele_ids` (unordered).
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_select_by_tele_ids(
     py: Python<'_>,
@@ -124,6 +137,7 @@ pub fn users_select_by_tele_ids(
 /// Bulk create. `rows` is a list of `(tele_id, username_or_None)`.
 /// Duplicate `tele_id`s are ignored (`INSERT IGNORE`), like python's
 /// `Users.batch_insert`.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn users_batch_insert(
     py: Python<'_>,
@@ -151,3 +165,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(users_select_by_tele_ids, m)?)?;
     Ok(())
 }
+
+define_stub_info_gatherer!(stub_info);

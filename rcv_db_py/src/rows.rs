@@ -5,6 +5,8 @@
 //! loading / stale-cache surprises.
 
 use pyo3::prelude::*;
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 use rcv_db::models as m;
 use rcv_db::vote_rows;
@@ -14,20 +16,25 @@ macro_rules! row {
     ($(#[$meta:meta])* $name:ident <= $src:ty { $($field:ident : $ty:ty),* $(,)? }
      $(, extra { $($extra:tt)* })?) => {
         $(#[$meta])*
+        #[gen_stub_pyclass]
         #[pyclass(frozen, get_all, module = "rcv_db_py")]
         #[derive(Clone, Debug, PartialEq)]
         pub struct $name {
             $(pub $field: $ty,)*
         }
 
+        #[gen_stub_pymethods]
         #[pymethods]
         impl $name {
             fn __repr__(&self) -> String {
                 format!("{self:?}")
             }
 
-            fn __eq__(&self, other: &Self) -> bool {
-                self == other
+            /// Equality with any object: `False` for a different type.
+            fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+                other.extract::<PyRef<'_, Self>>()
+                    .map(|other| self == &*other)
+                    .unwrap_or(false)
             }
 
             $($($extra)*)?
@@ -212,6 +219,7 @@ row! {
 }
 
 /// A `pollvoters` row joined with the linked `users` row (if any).
+#[gen_stub_pyclass]
 #[pyclass(frozen, get_all, module = "rcv_db_py")]
 #[derive(Clone, Debug, PartialEq)]
 pub struct VoterWithUser {
@@ -219,14 +227,18 @@ pub struct VoterWithUser {
     pub user: Option<User>,
 }
 
+#[gen_stub_pymethods]
 #[pymethods]
 impl VoterWithUser {
     fn __repr__(&self) -> String {
         format!("{self:?}")
     }
 
-    fn __eq__(&self, other: &Self) -> bool {
-        self == other
+    /// Equality with any object: `False` for a different type.
+    fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
+        other.extract::<PyRef<'_, Self>>()
+            .map(|other| self == &*other)
+            .unwrap_or(false)
     }
 }
 
@@ -238,3 +250,5 @@ impl From<&vote_rows::VoterWithUser> for VoterWithUser {
         }
     }
 }
+
+define_stub_info_gatherer!(stub_info);

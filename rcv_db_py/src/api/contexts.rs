@@ -1,6 +1,8 @@
 //! Callback/message conversation state (`contexts.rs` in `rcv_db`).
 
 use pyo3::prelude::*;
+use pyo3_stub_gen::define_stub_info_gatherer;
+use pyo3_stub_gen::derive::gen_stub_pyfunction;
 use pyo3::types::PyModule;
 
 use rcv_db::contexts;
@@ -19,6 +21,7 @@ pub(crate) fn message_ctx(name: &str) -> PyResult<MessageContextType> {
         .map_err(|e| to_pyerr(rcv_db::errors::DbError::Internal(format!("{e:?}"))))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn callback_context_get(
     py: Python<'_>,
@@ -33,6 +36,7 @@ pub fn callback_context_get(
 
 /// `CallbackContextState.build_from_fields(user_id=..., chat_id=...).safe_get()`
 /// — no `context_type` filter (used to discover the active context type).
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn callback_context_get_for_chat(
     py: Python<'_>,
@@ -44,6 +48,7 @@ pub fn callback_context_get_for_chat(
 }
 
 /// Save state, dropping the same user+chat rows for *other* context types.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn callback_context_save_state(
     py: Python<'_>,
@@ -60,6 +65,7 @@ pub fn callback_context_save_state(
     .map(|r| CallbackContextState::from(&r))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn callback_context_delete(
     py: Python<'_>,
@@ -74,11 +80,13 @@ pub fn callback_context_delete(
 }
 
 /// Delete a callback context row by primary key.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn callback_context_delete_by_id(py: Python<'_>, context_id: i64) -> PyResult<bool> {
     with_conn(py, move |c| contexts::callback_delete_by_id(c, context_id))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn message_context_get(
     py: Python<'_>,
@@ -94,6 +102,7 @@ pub fn message_context_get(
 }
 
 /// `MessageContextState.build_from_fields(user_id=..., message_id=...).safe_get()`
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn message_context_get_for_message(
     py: Python<'_>,
@@ -105,11 +114,13 @@ pub fn message_context_get_for_message(
 }
 
 /// Delete a message context row by primary key.
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn message_context_delete_by_id(py: Python<'_>, context_id: i64) -> PyResult<bool> {
     with_conn(py, move |c| contexts::message_delete_by_id(c, context_id))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn message_context_save_state(
     py: Python<'_>,
@@ -126,6 +137,7 @@ pub fn message_context_save_state(
     .map(|r| MessageContextState::from(&r))
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn message_context_delete(
     py: Python<'_>,
@@ -139,11 +151,13 @@ pub fn message_context_delete(
     })
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn prune_expired_callback_contexts(py: Python<'_>) -> PyResult<()> {
     with_conn(py, contexts::prune_expired_callback_contexts)
 }
 
+#[gen_stub_pyfunction]
 #[pyfunction]
 pub fn prune_expired_message_contexts(py: Python<'_>) -> PyResult<()> {
     with_conn(py, contexts::prune_expired_message_contexts)
@@ -164,3 +178,5 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(prune_expired_message_contexts, m)?)?;
     Ok(())
 }
+
+define_stub_info_gatherer!(stub_info);

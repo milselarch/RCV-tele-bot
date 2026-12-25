@@ -26,11 +26,50 @@ cargo build --release                       # -> target/release/librcv_db_py.so
 cp target/release/librcv_db_py.so path/to/rcv_db_py.so
 ```
 
-`python` must find the file named `rcv_db_py.so` (any `EXT_SUFFIX` works).
+`python` must find the file named `rcv_db_py.so` (any `EXT_SUFFIX` works), and
+the type stubs next to it as `rcv_db_py.pyi` (see §2).
 Requirements: the MariaDB client headers (`mariadb-dev`, needed by
-`mysqlclient-sys`) and, on musl, `RUSTFLAGS='-C target-feature=-crt-static'`.
+`mysqlclient-sys`), the python headers (`python3-dev`, needed to link the stub
+generator) and, on musl, `RUSTFLAGS='-C target-feature=-crt-static'`.
 
-## 2. Startup
+`extension-module` is a default feature, so a plain `cargo build --release`
+links the way an extension module must (no `libpython`). The stub generator
+needs the opposite, which is why it lives behind its own flag (see §2).
+
+## 2. Type stubs
+
+`rcv_db_py.pyi` is generated from the `#[gen_stub_*]` annotations in `src/` by
+[`pyo3-stub-gen`](https://github.com/Jij-Inc/pyo3-stub-gen), so editors and
+type checkers see the real signatures instead of `Any`:
+
+```python
+poll = db.polls_get(1)      # revealed as rcv_db_py.Poll
+poll.desc                   # str
+db.polls_get_or_none(1)     # Poll | None
+db.poll_voters_with_users(1)  # list[VoterWithUser]
+```
+
+Regenerate it after touching any `#[pyfunction]`, `#[pyclass]`, exception or
+row field:
+
+```sh
+cd rcv_db_py
+# `--no-default-features` links libpython (a binary cannot use extension-module)
+cargo run --no-default-features --features stub-gen --bin stub_gen
+```
+
+or, for both crates in this repository at once, `. scripts/gen_stubs.sh`.
+
+The stub file name and location come from `rcv_db_py/pyproject.toml`
+(`module-name`, `python-source = ".."` — that crate is built with plain cargo,
+not maturin; the file only configures the generator). `tests/test_db_py_stub.py`
+fails if the stub and the compiled module drift apart.
+
+Known limitation of the generator: `**kwargs` functions (`polls_update`,
+`users_update`, `payment_update`) are emitted without a value type, so the
+per-column type checks still live in the api dataclasses.
+
+## 3. Startup
 
 ```python
 import rcv_db_py as db
@@ -56,7 +95,7 @@ kill into an invisible reconnect instead of `server has gone away`.
 | `max_lifetime` | 1800.0 | hard cap on a connection's age |
 | `test_on_check_out` | `True` | round-trip ping on every checkout |
 
-## 3. Calling conventions
+## 4. Calling conventions
 
 * **Ids are `users.id` / `polls.id` (`i64`/`i32`), not telegram ids.** Anything
   named `user_id` takes `users.id`; anything named `tele_id` takes the telegram
@@ -77,7 +116,7 @@ kill into an invisible reconnect instead of `server has gone away`.
 * Every function releases the GIL, but it is still **blocking**: call it from
   `asyncio.to_thread` in async code (see §7).
 
-## 4. Errors
+## 5. Errors
 
 ```
 RcvDbError (Exception)
@@ -106,7 +145,7 @@ except rust.NotFound as e:
     raise DoesNotExist(tele_id) from e
 ```
 
-## 5. API reference
+## 6. API reference
 
 72 functions, 14 row classes. Prefix = the `rcv_db` module that owns the SQL
 (`vote_rows` covers options + voters + rankings + winners).
@@ -221,7 +260,7 @@ Ranking rows: exactly one of `option_id` / `special_value` per row;
 `INCREASE_MAX_VOTERS`, `PAY_SUPPORT`, `CLOSE_POLL`, `EDIT_POLL_TITLE`, `VOTE`
 (messages: `VOTE`). An unknown name raises `InternalError`.
 
-## 6. Row classes
+## 7. Row classes
 
 Frozen snapshots (`__repr__`, `__eq__`), getters only — no `.save()`, no lazy
 FK access, no `to_dict()`.
@@ -248,7 +287,7 @@ Pure-logic helpers stay in python as methods/properties on the api dataclasses
 else (subscription-tier caps, context JSON decoding) belongs in the python
 layer.
 
-## 7. Calling from async code
+## 8. Calling from async code
 
 The module is synchronous. Wrap it once, at the edge:
 
@@ -269,7 +308,7 @@ Do **not** call `db.*` directly inside `async def` — a 5 ms query on the loop
 thread stalls every other handler. Size the executor to the pool's
 `max_size` so a task cannot sit on a connection it cannot get.
 
-## 8. What this layer does *not* do
+## 9. What this layer does *not* do
 
 * **No migrations.** The schema lives in `../database/schema.sql` and is
   applied with `CREATE TABLE IF NOT EXISTS` at startup; a schema *change*
@@ -283,7 +322,7 @@ thread stalls every other handler. Size the executor to the pool's
   `*_save_state`). A `with db.atomic():` block cannot be split across FFI
   calls.
 
-## 9. Smoke test
+## 10. Smoke test
 
 `rcv_db_py/smoke.py` exercises every group against a scratch database
 (`scripts/devdb.sh` boots one and exports `RCV_DB_TEST_URL`):

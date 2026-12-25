@@ -164,6 +164,10 @@ exports the pool (`init_pool(dsn, **cfg)`), 14 frozen row classes, the
 exception hierarchy, and **all 72 functions** — not just the representative
 four, because the call-site matrix showed every model method is needed anyway.
 Built with `cargo build` (maturin not required; the `.so` is renamed by hand).
+The bridge also ships pyo3-stub-gen annotations: `cargo run --no-default-features
+--features stub-gen --bin stub_gen` (or `. scripts/gen_stubs.sh`) regenerates
+`rcv_db_py.pyi`, and `tests/test_db_py_stub.py` fails if the stub drifts from
+the compiled module.
 *Exit (met):* `rcv_db_py/smoke.py` drives users → polls → options → whitelists
 → vote → tally → contexts → payments → cascade against `rcv_test` and asserts
 the semantics, not just the round trips; every call goes through the

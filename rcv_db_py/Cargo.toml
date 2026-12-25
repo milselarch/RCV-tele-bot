@@ -7,9 +7,33 @@ description = "pyo3 bridge exposing rcv_db to the rcv_bot python backend"
 
 [lib]
 name = "rcv_db_py"
-crate-type = ["cdylib"]
+# `rlib` in addition to `cdylib` so the stub generator (`src/bin/stub_gen.rs`)
+# can link against the same code that is loaded by python.
+crate-type = ["cdylib", "rlib"]
+
+[features]
+# The extension module is the default build (`cargo build --release`).
+# `--no-default-features` produces a python-linked build instead, which is what
+# the stub generator needs: a binary cannot be linked against an extension
+# module (that build leaves the `Py*` symbols to the host interpreter).
+default = ["extension-module"]
+extension-module = ["pyo3/extension-module"]
+# Enables the `stub_gen` binary below. It has to be built with
+# `--no-default-features` (see that file) so it links libpython; keeping it
+# behind a feature means `cargo build --release` still only builds the
+# extension module.
+stub-gen = []
 
 [dependencies]
 rcv_db = { path = "../rcv_db" }
-pyo3 = { version = "0.26", features = ["extension-module", "chrono"] }
+pyo3 = { version = "0.26", features = ["chrono"] }
 chrono = "0.4"
+# Generates `rcv_db_py.pyi` (see src/bin/stub_gen.rs and pyproject.toml).
+# `default-features = false` drops the numpy/either integrations this crate
+# does not use.
+pyo3-stub-gen = { version = "0.13.1", default-features = false }
+
+[[bin]]
+name = "stub_gen"
+path = "src/bin/stub_gen.rs"
+required-features = ["stub-gen"]

@@ -104,18 +104,22 @@ Project was built using `Python3.12`
    $ python3.12 -m venv venv
    $ source venv/bin/activate
    ```
-4. Install dependencies and do database initialisation
+4. Install dependencies
    ```shell
    (venv) $ python -m pip install -r requirements.txt
-   (venv) $ python -m database.py
    ```
-5. Setup `pyo3` ranked choice voting algorithm integration  
-   5.1. Install rust dependencies  
-   `sudo apt install rustc cargo`  
-   5.2. Generate python stubs  
-   `cargo run --bin stub_gen`  
-   5.3. Build the rust library  
-   `maturin develop --bindings pyo3 --release`
+   The schema is created on startup (`database/schema.sql`, applied with
+   `CREATE TABLE IF NOT EXISTS`), so there is no separate bootstrap step.
+5. Set up the `pyo3` rust extensions  
+   5.1. Install rust and native dependencies  
+   `sudo apt install rustc cargo python3-dev libmariadb-dev`  
+   5.2. Generate the python type stubs (`py_rcv.pyi`, `rcv_db_py.pyi`) so
+   editors and type checkers see the real signatures  
+   `. scripts/gen_stubs.sh`  
+   5.3. Build the tally extension  
+   `maturin develop --bindings pyo3 --release`  
+   5.4. Build the database bridge (needs `rcv_db_py.so` at the project root)  
+   `cd rcv_db_py && cargo build --release && cp target/release/librcv_db_py.so ../rcv_db_py.so`
 6. Install and run Redis cache
     - `sudo apt update`
     - `sudo apt install redis-server -y`

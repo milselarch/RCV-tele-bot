@@ -9,12 +9,11 @@
 //! * rows come back as immutable data (see [`rows`]), not live ORM objects;
 //! * `DbError` maps onto a small python exception hierarchy.
 
-mod api;
-mod rows;
+pub mod api;
+pub mod rows;
 
 use std::sync::OnceLock;
 
-use pyo3::create_exception;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -23,13 +22,48 @@ use rcv_db::errors::DbError;
 use rcv_db::pool::{self, DbPool};
 use rcv_db::MysqlConnection;
 
-create_exception!(rcv_db_py, RcvDbError, PyException, "Base class for rcv_db errors.");
-create_exception!(rcv_db_py, NotFound, RcvDbError, "The requested row does not exist.");
-create_exception!(rcv_db_py, DatabaseError, RcvDbError, "The database rejected the query.");
-create_exception!(rcv_db_py, PoolError, RcvDbError, "No connection could be obtained from the pool.");
-create_exception!(rcv_db_py, ConnectionError, RcvDbError, "The database server could not be reached (retryable).");
-create_exception!(rcv_db_py, InternalError, RcvDbError, "Semantic failure inside rcv_db.");
-create_exception!(rcv_db_py, VoterLimitReached, RcvDbError, "The poll is already at max_voters; the registration was rolled back.");
+// Exceptions are part of the type stubs as well, so they use the stub
+// generator's `create_exception!` wrapper rather than pyo3's own.
+//
+// Only the base class declares a fully-qualified pytype: subclasses list their
+// parent as a bare name, which is what a stub inside the module needs. (The
+// upstream wrapper would render the base as `builtins.RcvDbError`, since it
+// spells every exception `TypeInfo::builtin(...)`.)
+macro_rules! db_exception {
+    ($name:ident, $base:ty, $doc:expr) => {
+        pyo3::create_exception!(rcv_db_py, $name, $base, $doc);
+
+        impl pyo3_stub_gen::PyStubType for $name {
+            fn type_output() -> pyo3_stub_gen::TypeInfo {
+                pyo3_stub_gen::TypeInfo::unqualified(stringify!($name))
+            }
+        }
+
+        pyo3_stub_gen::inventory::submit! {
+            pyo3_stub_gen::type_info::PyClassInfo {
+                struct_id: std::any::TypeId::of::<$name>,
+                pyclass_name: stringify!($name),
+                module: Some("rcv_db_py"),
+                doc: $doc,
+                getters: &[],
+                setters: &[],
+                bases: &[|| <$base as pyo3_stub_gen::PyStubType>::type_output()],
+                has_eq: false,
+                has_ord: false,
+                has_hash: false,
+                has_str: false,
+            }
+        }
+    };
+}
+
+db_exception!(RcvDbError, PyException, "Base class for rcv_db errors.");
+db_exception!(NotFound, RcvDbError, "The requested row does not exist.");
+db_exception!(DatabaseError, RcvDbError, "The database rejected the query.");
+db_exception!(PoolError, RcvDbError, "No connection could be obtained from the pool.");
+db_exception!(ConnectionError, RcvDbError, "The database server could not be reached (retryable).");
+db_exception!(InternalError, RcvDbError, "Semantic failure inside rcv_db.");
+db_exception!(VoterLimitReached, RcvDbError, "The poll is already at max_voters; the registration was rolled back.");
 
 /// Process-wide connection pool, initialised once by [`api::misc::init_pool`].
 static POOL: OnceLock<DbPool> = OnceLock::new();
