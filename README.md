@@ -255,6 +255,12 @@ Production build instructions:
 2. `npm run build`
 3. `firebase deploy`
 
+### Conventions
+
+House style and the rules a change is reviewed against live in
+[`AGENTS.md`](AGENTS.md) (docstring layout, explicit base classes, strict
+typing, where SQL is allowed, how the stubs and tests are regenerated/run).
+
 ### TODO:
 1. webapp for poll creation and management
 2. use a shortcode to reference polls rather than by ID

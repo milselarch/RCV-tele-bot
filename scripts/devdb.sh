@@ -44,6 +44,8 @@ FLUSH PRIVILEGES;
 SQL
 
 export RCV_DB_TEST_URL="mysql://rcv:rcv@127.0.0.1:${PORT}/rcv_test"
+# every timestamp in the database is UTC (see rcv_db/README.md)
+export TZ=UTC
 export RUSTUP_HOME=/workspace/.toolchain/rustup
 export CARGO_HOME=/workspace/.toolchain/cargo
 export PATH=/workspace/.toolchain/rustup/toolchains/stable-x86_64-unknown-linux-musl/bin:$PATH
