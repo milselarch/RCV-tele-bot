@@ -1,4 +1,5 @@
-"""The pydantic payloads stored by the conversation-state tables.
+"""
+The pydantic payloads stored by the conversation-state tables.
 
 `helpers/chat_contexts.py` (one context per chat) and
 `helpers/message_contexts.py` (one per bot message) define concrete models on
@@ -18,11 +19,16 @@ import pydantic
 
 from abc import ABCMeta, abstractmethod
 from enum import StrEnum
-from typing import Type, TypeVar
+from typing import TYPE_CHECKING, Type, TypeVar
 
 from result import Result, Ok, Err
 
 from database.types import UserID
+
+if TYPE_CHECKING:
+    from database.api.contexts import (
+        CallbackContextRow, ContextType, MessageContextRow
+    )
 
 P = TypeVar('P', bound=pydantic.BaseModel)
 
@@ -49,12 +55,16 @@ class _SerializableContext(pydantic.BaseModel, metaclass=ABCMeta):
         raise NotImplementedError
 
     @abstractmethod
-    def get_context_type(self):
+    def get_context_type(self) -> ContextType:
         raise NotImplementedError
 
     @classmethod
-    def load(cls: Type[P], context) -> Result[P, ValueError]:
-        """Parse a stored row (`ContextStateRow`) back into the model."""
+    def load(
+        cls: Type[P], context: CallbackContextRow | MessageContextRow
+    ) -> Result[P, ValueError]:
+        """
+        Parse a stored row back into the model.
+        """
         try:
             return Ok(cls.model_validate_json(context.state))
         except ValueError as e:
@@ -67,7 +77,9 @@ class SerializableChatContext(_SerializableContext, metaclass=ABCMeta):
         raise NotImplementedError
 
     def save_state(self):
-        """Persist this context, replacing the chat's previous one."""
+        """
+        Persist this context, replacing the chat's previous one.
+        """
         from database import api
 
         return api.contexts.callback_context_save_state(
@@ -89,7 +101,9 @@ class SerializableMessageContext(_SerializableContext, metaclass=ABCMeta):
         raise NotImplementedError
 
     def save_state(self):
-        """Persist this context next to the message's other contexts."""
+        """
+        Persist this context next to the message's other contexts.
+        """
         from database import api
 
         return api.contexts.message_context_save_state(

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import dataclasses
 import datetime
 import textwrap
@@ -19,7 +21,7 @@ from helpers.strings import POLL_OPTIONS_LIMIT_REACHED_TEXT
 
 from database import UserID
 from database import api as _api
-from database.api.contexts import ContextStateRow
+from database.api.contexts import CallbackContextRow, UnknownContextType
 from database.api.polls import PollRow
 from database.api.users import UserRow
 from database.chat_context import (
@@ -37,7 +39,7 @@ DEFAULT_POLL_WINDOW = datetime.timedelta(days=1)
 class ExtractedChatContext(object):
     user: UserRow
     message_text: str
-    chat_context: "ContextStateRow"
+    chat_context: CallbackContextRow
     context_type: ChatContextStateTypes
 
 
@@ -63,22 +65,22 @@ def extract_chat_context(
     assert len(message.text) > 0
     message_text: str = message.text
 
-    chat_context = _api.contexts.callback_context_get_for_chat(
-        user_entry.get_user_id(), message.chat.id
-    )
+    try:
+        chat_context = _api.contexts.callback_context_get_for_chat(
+            user_entry.get_user_id(), message.chat.id
+        )
+    except UnknownContextType as e:
+        # a stored context type this version cannot read: drop the row so the
+        # user can start the flow again
+        _api.contexts.callback_context_delete_row(e.context_id)
+        return Err(ExtractChatContextErrors.LOAD_FAILED)
 
     if chat_context is None:
         return Err(ExtractChatContextErrors.NO_CHAT_CONTEXT)
 
-    chat_context_type_res = chat_context.get_context_type()
-    if chat_context_type_res.is_err():
-        _api.contexts.callback_context_delete_row(chat_context.id)
-        return Err(ExtractChatContextErrors.LOAD_FAILED)
-
-    chat_context_type = chat_context_type_res.unwrap()
     return Ok(ExtractedChatContext(
         user=user_entry, message_text=message_text,
-        chat_context=chat_context, context_type=chat_context_type
+        chat_context=chat_context, context_type=chat_context.context_type
     ))
 
 
@@ -151,7 +153,8 @@ class PollBuilderTemplate(object):
         return Ok(None)
 
     def save_poll_to_db(self) -> Result[PollRow, MessageBuilder]:
-        """Insert the poll and everything that hangs off it.
+        """
+        Insert the poll and everything that hangs off it.
 
         The statements are the same ones the pre-port code ran, in the same
         order. NOTE: this is a multi-statement sequence and each statement is

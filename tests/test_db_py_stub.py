@@ -1,4 +1,5 @@
-"""The extension module and its generated type stubs must stay in sync.
+"""
+The extension module and its generated type stubs must stay in sync.
 
 `rcv_db_py.pyi` is produced by `pyo3-stub-gen` from the `#[gen_stub_*]`
 annotations in `rcv_db_py/src` (see `rcv_db_py/src/bin/stub_gen.rs`). Nothing
@@ -21,7 +22,7 @@ STUB_PATH = pathlib.Path(rcv_db_py.__file__).with_suffix(".pyi")
 def _stub() -> ast.Module:
     assert STUB_PATH.is_file(), (
         f"{STUB_PATH} is missing; regenerate it with "
-        "`cd rcv_db_py && cargo run --no-default-features --bin stub_gen`"
+        "`sh scripts/gen_stubs.sh`"
     )
     return ast.parse(STUB_PATH.read_text(encoding="utf-8"))
 
@@ -84,7 +85,9 @@ def test_stub_classes_match_the_module():
 
 
 def test_exception_hierarchy_is_preserved():
-    """A derived exception is listed as `class X(Base)`, not `builtins.X`."""
+    """
+    A derived exception is listed as `class X(Base)`, not `builtins.X`.
+    """
     classes = _stub_classes(_stub())
     for name, node in classes.items():
         member = getattr(rcv_db_py, name)

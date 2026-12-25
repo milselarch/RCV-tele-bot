@@ -55,11 +55,11 @@ from test_telegram_server.updates import (  # noqa: E402
 )
 
 
-class _NoopLockManager:
+class _NoopLockManager(object):
     """Placeholder for ``aioredlock.Aioredlock`` (never contacted)."""
 
 
-class _NoopRedisLock:
+class _NoopRedisLock(object):
     """Stand-in for an ``aioredlock`` lock; the DB cache suffices for tests."""
 
     async def __aenter__(self) -> _NoopRedisLock:
@@ -81,7 +81,7 @@ async def _noop_lock(self, lock_key: str) -> _NoopRedisLock:
 
 
 @dataclass
-class BotResponse:
+class BotResponse(object):
     """The Bot API calls and handler errors produced by one test action."""
 
     calls: list[ApiCall]
@@ -223,7 +223,7 @@ def buttons_from_markup(markup: Any) -> list[dict[str, Any]]:
     return [row for row in rows if isinstance(row, list)]
 
 
-class BotTestHarness:
+class BotTestHarness(object):
     """One isolated bot + fake Telegram server + test database."""
 
     def __init__(self):

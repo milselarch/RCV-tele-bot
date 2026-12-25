@@ -1,4 +1,5 @@
-"""Users (`users`).
+"""
+Users (`users`).
 
 Account lookups (`tele_helpers.py` middleware, `webapp.py`, `bot.py`,
 `poll_service.py`), admin user creation, soft deletion, account deletion and
@@ -26,8 +27,10 @@ from database.types import UserID
 
 
 @dataclass
-class UserRow:
-    """Immutable snapshot of a `users` row."""
+class UserRow(object):
+    """
+    Immutable snapshot of a `users` row.
+    """
 
     id: int
     tele_id: int
@@ -37,7 +40,7 @@ class UserRow:
     deleted_at: Optional[datetime]
 
     @classmethod
-    def from_row(cls, row) -> "UserRow":
+    def from_row(cls, row) -> UserRow:
         if isinstance(row, cls):
             return row
         return cls(
@@ -65,19 +68,24 @@ class UserRow:
             return Err(e)
 
     def get_owned_polls(self):
-        """Every poll this account created (oldest first)."""
+        """
+        Every poll this account created (oldest first).
+        """
         from database.api import polls
 
         return polls.poll_owned_polls(self.id)
 
 
 def _row(row) -> UserRow:
-    """Normalise a bridge row into a `UserRow`."""
+    """
+    Normalise a bridge row into a `UserRow`.
+    """
     return UserRow.from_row(row)
 
 
 def user_get_by_tele_id(tele_id: int) -> UserRow:
-    """The account behind a telegram id.
+    """
+    The account behind a telegram id.
 
     Raises `DoesNotExist` when the user has never started the bot.
     """
@@ -91,7 +99,9 @@ def user_get_by_tele_id(tele_id: int) -> UserRow:
 def user_safe_get_by_tele_id(
     tele_id: int,
 ) -> Result[UserRow, DoesNotExist]:
-    """`user_get_by_tele_id` as a `Result` (the middleware's shape)."""
+    """
+    `user_get_by_tele_id` as a `Result` (the middleware's shape).
+    """
     try:
         return Ok(user_get_by_tele_id(tele_id))
     except DoesNotExist as e:
@@ -99,7 +109,9 @@ def user_safe_get_by_tele_id(
 
 
 def user_get_by_id(user_id: int) -> UserRow:
-    """The account with this database id; raises `DoesNotExist`."""
+    """
+    The account with this database id; raises `DoesNotExist`.
+    """
     rust = backend.rust()
     try:
         return _row(rust.users_get_by_id(user_id))
@@ -115,7 +127,9 @@ def user_select(
     tele_id: Optional[int] = None,
     username: Optional[str] = None,
 ) -> List[UserRow]:
-    """Accounts matching the given fields; unspecified fields are ignored."""
+    """
+    Accounts matching the given fields; unspecified fields are ignored.
+    """
     return [
         _row(row)
         for row in backend.rust().users_select(
@@ -125,13 +139,17 @@ def user_select(
 
 
 def user_select_by_username(username: str) -> List[UserRow]:
-    """Every user carrying this username (the index is not unique)."""
+    """
+    Every user carrying this username (the index is not unique).
+    """
     rust = backend.rust()
     return [_row(row) for row in rust.users_select_by_username(username)]
 
 
 def user_get_or_none_by_tele_id(tele_id: int) -> Optional[UserRow]:
-    """`user_get_by_tele_id` with `DoesNotExist` folded into `None`."""
+    """
+    `user_get_by_tele_id` with `DoesNotExist` folded into `None`.
+    """
     try:
         return user_get_by_tele_id(tele_id)
     except DoesNotExist:
@@ -139,7 +157,8 @@ def user_get_or_none_by_tele_id(tele_id: int) -> Optional[UserRow]:
 
 
 def user_ids_for_tele_ids(tele_ids: Sequence[int]) -> List[int]:
-    """Database ids of the users with these telegram ids.
+    """
+    Database ids of the users with these telegram ids.
 
     One `tele_id IN (...)` statement; telegram ids that have no row are simply
     absent from the result, so the caller must compare lengths if it needs
@@ -158,7 +177,8 @@ def user_get_or_create(
     tele_id: int,
     username: Optional[str] = None,
 ) -> tuple[UserRow, bool]:
-    """Resolve an account by telegram id, creating it on first contact.
+    """
+    Resolve an account by telegram id, creating it on first contact.
 
     Keyed on `tele_id` alone: an existing row is returned untouched
     (`created=False`) even when the supplied username differs, which is what
@@ -170,12 +190,15 @@ def user_get_or_create(
 
 
 def user_create(tele_id: int, username: Optional[str] = None) -> UserRow:
-    """Insert an account directly (tests / admin tooling)."""
+    """
+    Insert an account directly (tests / admin tooling).
+    """
     return _row(backend.rust().users_create(tele_id, username))
 
 
 def user_upsert_username(tele_id: int, username: str) -> UserRow:
-    """Create the account or set its username.
+    """
+    Create the account or set its username.
 
     A single `INSERT ... ON DUPLICATE KEY UPDATE username = ?`, so there is no
     read-then-write window.
@@ -184,7 +207,8 @@ def user_upsert_username(tele_id: int, username: str) -> UserRow:
 
 
 def user_update(user_id: int, **fields) -> UserRow:
-    """Partial update: only the supplied columns are written.
+    """
+    Partial update: only the supplied columns are written.
 
     `deleted_at` uses the double-`None` convention: omitted = leave alone,
     `None` = clear the column, a datetime = set it.
@@ -193,21 +217,26 @@ def user_update(user_id: int, **fields) -> UserRow:
 
 
 def user_set_username(user_id: int, username: str) -> UserRow:
-    """Set the cached username."""
+    """
+    Set the cached username.
+    """
     return user_update(user_id, username=username)
 
 
 def user_soft_delete(
     user_id: int, when: Optional[datetime] = None
 ) -> UserRow:
-    """Mark the account for deletion (the `/delete` scheduling step)."""
+    """
+    Mark the account for deletion (the `/delete` scheduling step).
+    """
     return user_update(user_id, deleted_at=when or datetime.now())
 
 
 def user_delete_account(
     user, logger: Optional[logging.Logger] = None
 ) -> None:
-    """Hard delete the account (one transaction).
+    """
+    Hard delete the account (one transaction).
 
     Deletes the user's polls, unlinks (closed polls) or drops + counts
     (open polls) their registrations, unlinks username-whitelist rows and
@@ -227,7 +256,9 @@ def user_delete_account(
 def user_prune_deleted_users(
     logger: Optional[logging.Logger] = None,
 ) -> Iterable[UserRow]:
-    """Purge accounts whose deletion grace period has expired."""
+    """
+    Purge accounts whose deletion grace period has expired.
+    """
     rows = [
         _row(row) for row in backend.rust().users_prune_deleted_users()
     ]
@@ -240,7 +271,8 @@ def user_prune_deleted_users(
 
 
 def user_batch_insert(rows) -> None:
-    """Insert several accounts at once, ignoring duplicates.
+    """
+    Insert several accounts at once, ignoring duplicates.
 
     `rows` is a sequence of `(tele_id, username_or_None)`.
     """

@@ -1,4 +1,5 @@
-"""Schema bootstrap and the maintenance helpers that operate on whole tables.
+"""
+Schema bootstrap and the maintenance helpers that operate on whole tables.
 
 `database/schema.sql` is the single source of truth for the DDL: it is what
 `initialize_db()` applies at startup, what the rust integration tests replay
@@ -44,7 +45,8 @@ def build_url(
     host: str = "localhost",
     port: int = DEFAULT_PORT,
 ) -> str:
-    """Assemble a `mysql://` DSN from the config fields.
+    """
+    Assemble a `mysql://` DSN from the config fields.
 
     User, password and database name are percent-encoded so credentials with
     `@ : / # ? & = + $ , ;` or non-ASCII characters cannot corrupt the DSN.
@@ -56,7 +58,8 @@ def build_url(
 
 
 def initialize_db(db_config, url: str | None = None) -> None:
-    """Open the connection pool and create any missing tables.
+    """
+    Open the connection pool and create any missing tables.
 
     Idempotent: the pool is created once per process, and every statement in
     `database/schema.sql` is `CREATE TABLE IF NOT EXISTS`.
@@ -74,7 +77,8 @@ def initialize_db(db_config, url: str | None = None) -> None:
 
 
 def truncate_all() -> None:
-    """Empty every table, resetting auto-increment counters.
+    """
+    Empty every table, resetting auto-increment counters.
 
     Test isolation only (the harness calls it between cases): bot code never
     wipes the database. `FOREIGN_KEY_CHECKS` is disabled for the duration so

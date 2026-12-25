@@ -2,7 +2,7 @@ import asyncio
 import re
 import textwrap
 
-from typing import Type, Coroutine
+from typing import Coroutine, Type
 from abc import ABCMeta, abstractmethod
 from telegram import Message, User as TeleUser
 from telegram.ext import ContextTypes
@@ -31,7 +31,7 @@ from helpers.strings import (
 )
 from database import ChatContextStateTypes
 from database import api as _api
-from database.api.contexts import ContextStateRow
+from database.api.contexts import CallbackContextRow
 from database.api.polls import PollRow
 from database.api.users import UserRow
 
@@ -39,7 +39,7 @@ from database.api.users import UserRow
 class BaseContextHandler(object, metaclass=ABCMeta):
     @abstractmethod
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -113,7 +113,7 @@ class PollCreationContextHandler(BaseContextHandler):
         return await message.reply_text(reply_message)
 
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -307,7 +307,7 @@ class VoteContextHandler(BaseContextHandler):
 
     @track_errors
     async def complete_chat_context(
-        self, chat_context: ContextStateRow,
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -361,7 +361,7 @@ class VoteContextHandler(BaseContextHandler):
 
 class IncreaseMaxVotersContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -458,7 +458,7 @@ class IncreaseMaxVotersContextHandler(BaseContextHandler):
 
 class PaySupportContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -555,7 +555,7 @@ class ClosePollContextHandler(BaseContextHandler):
         return None
 
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate, context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig
     ):
@@ -662,7 +662,7 @@ class ContextHandlers(object):
             return await message.reply_text(error.to_message())
 
         extracted_context: ExtractedChatContext = extract_context_res.unwrap()
-        chat_context: "ContextStateRow" = extracted_context.chat_context
+        chat_context: CallbackContextRow = extracted_context.chat_context
         context_type = extracted_context.context_type
         if context_type not in self.context_handlers:
             return await message.reply_text(
@@ -678,7 +678,7 @@ class ContextHandlers(object):
 
 class EditPollTitleContextHandler(BaseContextHandler):
     async def complete_chat_context(
-        self, chat_context: "ContextStateRow",
+        self, chat_context: CallbackContextRow,
         update: ModifiedTeleUpdate,
         context: ContextTypes.DEFAULT_TYPE,
         config: BotConfig

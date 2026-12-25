@@ -41,7 +41,7 @@ from test_telegram_server.constants import (
 
 
 @dataclass(frozen=True)
-class ApiCall:
+class ApiCall(object):
     """One HTTP request made by the bot to the fake Telegram API."""
 
     sequence: int
@@ -69,12 +69,12 @@ class ApiCall:
 
 
 @dataclass
-class _PendingFailure:
+class _PendingFailure(object):
     description: str
     error_code: int = 400
 
 
-class FakeTelegramServer:
+class FakeTelegramServer(object):
     """Threaded fake implementation of the subset of the Bot API we need."""
 
     def __init__(

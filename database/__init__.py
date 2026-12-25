@@ -1,4 +1,5 @@
-"""The bot's data layer.
+"""
+The bot's data layer.
 
 * `database.backend` - the `rcv_db_py` connection pool, clock and escape hatch.
 * `database.schema`  - schema bootstrap (`initialize_db`), DSN building and the

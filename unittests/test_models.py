@@ -1,4 +1,6 @@
-"""DB-level tests for cleanup/pruning, account deletion and limits."""
+"""
+DB-level tests for cleanup/pruning, account deletion and limits.
+"""
 
 from __future__ import annotations
 
@@ -9,6 +11,9 @@ import unittest
 from database import backend
 from database.api import contexts as contexts_api
 from database.api import misc, payments, polls, users, voters
+from database.chat_context import (
+    ChatContextStateTypes, MessageContextStateTypes
+)
 from database.subscription_tiers import SubscriptionTiers
 from helpers import constants
 from helpers.chat_contexts import PollCreationChatContext
@@ -44,7 +49,7 @@ class TestDatabaseCleanup(BotTestCase):
             open_registration=True,
         ).save_state()
         contexts_api.message_context_save_state(
-            db_user.get_user_id(), 1, "VOTE", "{}"
+            db_user.get_user_id(), 1, MessageContextStateTypes.VOTE, "{}"
         )
         self._backdate_contexts(
             datetime.datetime.now()
@@ -66,13 +71,41 @@ class TestDatabaseCleanup(BotTestCase):
 
     @staticmethod
     def _backdate_contexts(stamp: datetime.datetime) -> None:
-        """Move both context tables' timestamps into the past (fixture)."""
+        """
+        Move both context tables' timestamps into the past (fixture).
+        """
         formatted = f"{stamp:%Y-%m-%d %H:%M:%S}"
         backend.execute_batch(
             "UPDATE callbackcontextstate SET last_updated_at = "
             f"'{formatted}';"
             "UPDATE messagecontextstate SET last_updated_at = "
             f"'{formatted}';"
+        )
+
+    def test_unreadable_context_row_is_dropped(self):
+        """
+        A stored context type this version does not know is dropped, and the
+        user is told to start over rather than being stuck on the old row.
+        """
+        user = self.user(90_004, "user")
+        self.h.command(f"/{Command.START}", user=user)
+        db_user = users.user_get_by_tele_id(user.id)
+        contexts_api.callback_context_save_state(
+            db_user.get_user_id(), user.id,
+            ChatContextStateTypes.POLL_CREATION, "{}"
+        )
+        backend.execute_batch(
+            "UPDATE callbackcontextstate SET context_type = 'FROM_THE_FUTURE'"
+        )
+
+        response = self.h.send("some message", user=user)
+        self.assert_text_contains(
+            response, "Unexpected error loading chat context type"
+        )
+        self.assertIsNone(
+            contexts_api.callback_context_get_for_chat(
+                db_user.get_user_id(), user.id
+            )
         )
 
     def test_prune_expired_payments(self):

@@ -1,9 +1,9 @@
-"""Poll options (`polloptions`).
+"""
+Poll options (`polloptions`).
 
-Options are ordered by `option_number` everywhere:
-the display order, the `/vote` number mapping and the tally all depend on it,
-so every function that returns more than one row sorts the same way on both
-backends.
+Options are ordered by `option_number` everywhere: the display order, the
+`/vote` number mapping and the tally all depend on it, so every function that
+returns more than one row sorts the same way.
 """
 
 from __future__ import annotations
@@ -16,8 +16,10 @@ from database.errors import DoesNotExist
 
 
 @dataclass
-class PollOptionRow:
-    """Immutable snapshot of a `polloptions` row."""
+class PollOptionRow(object):
+    """
+    Immutable snapshot of a `polloptions` row.
+    """
 
     id: int
     poll_id: int
@@ -25,7 +27,7 @@ class PollOptionRow:
     option_number: int
 
     @classmethod
-    def from_row(cls, row) -> "PollOptionRow":
+    def from_row(cls, row) -> PollOptionRow:
         if isinstance(row, cls):
             return row
         return cls(
@@ -37,7 +39,8 @@ class PollOptionRow:
 
 
 def poll_options_for_poll(poll_id: int) -> List[PollOptionRow]:
-    """Every option of the poll, ordered by `option_number`.
+    """
+    Every option of the poll, ordered by `option_number`.
 
     Ordered by `option_number`, not by insertion order.
     """
@@ -48,7 +51,9 @@ def poll_options_for_poll(poll_id: int) -> List[PollOptionRow]:
 
 
 def poll_option_get(option_id: int) -> PollOptionRow:
-    """Fetch one option; raises `DoesNotExist`."""
+    """
+    Fetch one option; raises `DoesNotExist`.
+    """
     rust = backend.rust()
     try:
         return PollOptionRow.from_row(rust.poll_option_get(option_id))
@@ -64,7 +69,8 @@ def poll_option_get_or_none(option_id: int) -> Optional[PollOptionRow]:
 
 
 def poll_options_batch_insert(poll_id: int, rows: Sequence[Sequence]) -> int:
-    """Insert a poll's options in one statement.
+    """
+    Insert a poll's options in one statement.
 
     `rows` is a sequence of `(option_name, option_number)`; duplicate keys or
     bad values surface as `DatabaseError` from the `(id, ...)` constraints.
@@ -78,7 +84,8 @@ def poll_options_batch_insert(poll_id: int, rows: Sequence[Sequence]) -> int:
 def poll_option_create(
     poll_id: int, option_name: str, option_number: int
 ) -> PollOptionRow:
-    """Insert a single option and return the stored row.
+    """
+    Insert a single option and return the stored row.
 
     Goes through the batch-insert path (a batch of one): the bot always
     inserts a poll's options as a set, so `rcv_db` has no separate single-row

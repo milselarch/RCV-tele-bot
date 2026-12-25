@@ -1,4 +1,5 @@
-"""Data-access functions: every query the bot runs.
+"""
+Data-access functions: every query the bot runs.
 
 Bot code never issues SQL. Each module below owns one table group and calls
 the `rcv_db` bridge (`database.backend.rust()`) with named functions.

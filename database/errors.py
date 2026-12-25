@@ -1,4 +1,5 @@
-"""The exception types the data layer raises.
+"""
+The exception types the data layer raises.
 
 Every "row not found" path in `database/api/*` raises `DoesNotExist`; the
 bridge's `rcv_db_py.NotFound` is translated into it, so call sites never have
@@ -9,8 +10,12 @@ from __future__ import annotations
 
 
 class DoesNotExist(Exception):
-    """The requested row does not exist."""
+    """
+    The requested row does not exist.
+    """
 
 
 class MultipleObjectsReturned(Exception):
-    """A query that expects at most one row matched several."""
+    """
+    A query that expects at most one row matched several.
+    """

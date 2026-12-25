@@ -23,7 +23,7 @@ from test_telegram_server.constants import bot_user_dict
 
 
 @dataclass(frozen=True)
-class FakeUser:
+class FakeUser(object):
     id: int
     username: Optional[str] = None
     first_name: str = "Test User"
@@ -48,7 +48,7 @@ class FakeUser:
 
 
 @dataclass(frozen=True)
-class FakeChat:
+class FakeChat(object):
     id: int
     type: str = "private"
     title: Optional[str] = None
@@ -82,7 +82,7 @@ def _chat_dict(chat: FakeChat | int) -> dict[str, Any]:
     return payload
 
 
-class UpdateFactory:
+class UpdateFactory(object):
     """Builds PTB ``Update`` objects for a specific bot instance."""
 
     def __init__(self, bot):

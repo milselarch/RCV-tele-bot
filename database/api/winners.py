@@ -1,4 +1,5 @@
-"""Poll winners: the tally cache.
+"""
+Poll winners: the tally cache.
 
 The three states this table can be in are load-bearing (`helpers/rcv_tally.py`
 uses the read error as its "recompute me" signal):
@@ -27,15 +28,17 @@ from database.errors import DoesNotExist
 
 
 @dataclass
-class PollWinnerRow:
-    """Immutable snapshot of a `pollwinners` row (`option_id=None` = tie)."""
+class PollWinnerRow(object):
+    """
+    Immutable snapshot of a `pollwinners` row (`option_id=None` = tie).
+    """
 
     id: int
     poll_id: int
     option_id: Optional[int]
 
     @classmethod
-    def from_row(cls, row) -> "PollWinnerRow":
+    def from_row(cls, row) -> PollWinnerRow:
         if isinstance(row, cls):
             return row
         return cls(id=row.id, poll_id=row.poll_id, option_id=row.option_id)
@@ -44,7 +47,8 @@ class PollWinnerRow:
 def poll_winner_read_id(
     poll_id: int,
 ) -> Result[Optional[int], DoesNotExist]:
-    """Read the cached winner.
+    """
+    Read the cached winner.
 
     `Err(DoesNotExist)` means "no cached tally", `Ok(None)` a stored tie.
     """
@@ -58,7 +62,8 @@ def poll_winner_read_id(
 def poll_winner_get_or_create(
     poll_id: int, option_id: Optional[int]
 ) -> PollWinnerRow:
-    """Cache the tally result, keeping at most one row per poll.
+    """
+    Cache the tally result, keeping at most one row per poll.
 
     The bridge keys on `poll_id` alone and overwrites an existing row, so
     re-running the tally is idempotent (see the divergence list in
@@ -70,7 +75,9 @@ def poll_winner_get_or_create(
 
 
 def poll_winner_delete(poll_id: int) -> int:
-    """Drop the cached winner (e.g. when a poll is reopened)."""
+    """
+    Drop the cached winner (e.g. when a poll is reopened).
+    """
     return backend.rust().poll_winner_delete(poll_id)
 
 

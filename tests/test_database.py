@@ -1,4 +1,5 @@
-"""Database layer tests: the api modules against a real MariaDB.
+"""
+Database layer tests: the api modules against a real MariaDB.
 
     RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
         python -m pytest tests/test_database.py -q
@@ -37,6 +38,9 @@ from database.api import (
     whitelists,
     winners,
 )
+from database.chat_context import (
+    ChatContextStateTypes, MessageContextStateTypes
+)
 from database.errors import DoesNotExist
 
 
@@ -67,14 +71,18 @@ def test_database():
 
 @pytest.fixture(autouse=True)
 def clean_tables(test_database):
-    """Truncate every table before each test."""
+    """
+    Truncate every table before each test.
+    """
     schema.truncate_all()
     yield
     schema.truncate_all()
 
 
 def _exec(sql: str) -> None:
-    """Run SQL for a fixture the api layer does not expose."""
+    """
+    Run SQL for a fixture the api layer does not expose.
+    """
     backend.execute_batch(sql)
 
 
@@ -83,7 +91,8 @@ def _make_user(tele_id: int = 9_900_100_001) -> int:
 
 
 def _make_poll(creator_id: int, **kwargs) -> int:
-    """Insert a poll row with the production column set.
+    """
+    Insert a poll row with the production column set.
 
     `close_time` is NOT NULL without a server-side default, so every fixture
     has to supply one.
@@ -191,7 +200,7 @@ def test_payment_update_rejects_unknown_field():
         payments.payment_update(receipt.id, nope="x")
 
 
-# ----------------------------------------------------------- support tickets --
+# ---------------------------------------------------------- support tickets --
 
 def test_support_ticket_roundtrip():
     ticket = payments.support_ticket_create("help me", is_payment_support=True)
@@ -210,8 +219,9 @@ def test_support_ticket_roundtrip():
 
 # ---------------------------------------------------------------- contexts --
 
-CALLBACK_TYPE = "POLL_CREATION"
-CALLBACK_TYPE_2 = "INCREASE_MAX_VOTERS"
+CALLBACK_TYPE = ChatContextStateTypes.POLL_CREATION
+CALLBACK_TYPE_2 = ChatContextStateTypes.INCREASE_MAX_VOTERS
+MESSAGE_TYPE = MessageContextStateTypes.VOTE
 
 
 def test_callback_context_save_get_delete():
@@ -219,7 +229,9 @@ def test_callback_context_save_get_delete():
     chat_id = 1234
 
     assert contexts.callback_context_get_for_chat(user_id, chat_id) is None
-    assert contexts.callback_context_get(user_id, chat_id, CALLBACK_TYPE) is None
+    assert (
+        contexts.callback_context_get(user_id, chat_id, CALLBACK_TYPE) is None
+    )
 
     row = contexts.callback_context_save_state(
         user_id, chat_id, CALLBACK_TYPE, '{"step": 1}'
@@ -230,18 +242,28 @@ def test_callback_context_save_get_delete():
 
     fetched = contexts.callback_context_get(user_id, chat_id, CALLBACK_TYPE)
     assert fetched is not None and fetched.id == row.id
-    assert contexts.callback_context_get_for_chat(user_id, chat_id).id == row.id
+    assert (
+        contexts.callback_context_get_for_chat(user_id, chat_id).id
+        == row.id
+    )
 
     # saving a different context type replaces the previous one
     row2 = contexts.callback_context_save_state(
         user_id, chat_id, CALLBACK_TYPE_2, '{"step": 2}'
     )
     assert row2.id != row.id
-    assert contexts.callback_context_get(user_id, chat_id, CALLBACK_TYPE) is None
-    assert contexts.callback_context_get_for_chat(user_id, chat_id).id == row2.id
+    assert (
+        contexts.callback_context_get(user_id, chat_id, CALLBACK_TYPE) is None
+    )
+    assert (
+        contexts.callback_context_get_for_chat(user_id, chat_id).id
+        == row2.id
+    )
 
     assert contexts.callback_context_delete(user_id, chat_id, CALLBACK_TYPE_2)
-    assert not contexts.callback_context_delete(user_id, chat_id, CALLBACK_TYPE_2)
+    assert not contexts.callback_context_delete(
+        user_id, chat_id, CALLBACK_TYPE_2
+    )
     assert contexts.callback_context_get_for_chat(user_id, chat_id) is None
 
 
@@ -258,28 +280,100 @@ def test_message_context_save_get_delete():
     user_id = _make_user()
     message_id = 555
 
-    assert contexts.message_context_get_for_message(user_id, message_id) is None
-    row = contexts.message_context_save_state(user_id, message_id, "VOTE", '{"a": 1}')
-    assert row.context_type == "VOTE"
-    assert contexts.message_context_get(user_id, message_id, "VOTE").id == row.id
     assert (
-        contexts.message_context_get_for_message(user_id, message_id).id == row.id
+        contexts.message_context_get_for_message(user_id, message_id)
+        is None
+    )
+    row = contexts.message_context_save_state(
+        user_id, message_id, MESSAGE_TYPE, '{"a": 1}'
+    )
+    assert row.context_type == MESSAGE_TYPE
+    assert row.message_id == message_id
+    assert (
+        contexts.message_context_get(user_id, message_id, MESSAGE_TYPE).id
+        == row.id
+    )
+    assert (
+        contexts.message_context_get_for_message(user_id, message_id).id
+        == row.id
     )
 
-    assert contexts.message_context_delete(user_id, message_id, "VOTE")
-    assert not contexts.message_context_delete(user_id, message_id, "VOTE")
-    assert contexts.message_context_get_for_message(user_id, message_id) is None
+    assert contexts.message_context_delete(user_id, message_id, MESSAGE_TYPE)
+    assert not contexts.message_context_delete(
+        user_id, message_id, MESSAGE_TYPE
+    )
+    assert (
+        contexts.message_context_get_for_message(user_id, message_id)
+        is None
+    )
 
 
 def test_message_context_delete_row_by_id():
     user_id = _make_user()
-    row = contexts.message_context_save_state(user_id, 999, "VOTE", "{}")
+    row = contexts.message_context_save_state(
+        user_id, 999, MESSAGE_TYPE, "{}"
+    )
     assert contexts.message_context_delete_row(row.id)
     assert not contexts.message_context_delete_row(row.id)
 
 
+def test_unknown_stored_context_type_is_reported():
+    """
+    A row whose `context_type` this version does not know cannot be typed, so
+    the read raises `UnknownContextType` carrying the row id (the callers use
+    it to delete the unreadable row).
+    """
+    user_id = _make_user()
+    assert contexts.callback_context_save_state(
+        user_id, 77, CALLBACK_TYPE, "{}"
+    )
+    assert contexts.message_context_save_state(
+        user_id, 78, MESSAGE_TYPE, "{}"
+    )
+    _exec(
+        "UPDATE callbackcontextstate SET context_type = 'FROM_THE_FUTURE' "
+        "WHERE chat_id = 77"
+    )
+    _exec(
+        "UPDATE messagecontextstate SET context_type = 'FROM_THE_FUTURE' "
+        "WHERE message_id = 78"
+    )
+
+    # the type-filtered getters do not match the unknown value at all
+    assert (
+        contexts.callback_context_get(user_id, 77, CALLBACK_TYPE) is None
+    )
+    assert (
+        contexts.message_context_get(user_id, 78, MESSAGE_TYPE) is None
+    )
+
+    # the unfiltered ones read the row, and so must report what they cannot
+    # type instead of handing back a half-typed row
+    for factory in (
+        lambda: contexts.callback_context_get_for_chat(user_id, 77),
+        lambda: contexts.message_context_get_for_message(user_id, 78),
+    ):
+        with pytest.raises(contexts.UnknownContextType) as excinfo:
+            factory()
+        assert excinfo.value.raw_type == "FROM_THE_FUTURE"
+        assert isinstance(excinfo.value.context_id, int)
+
+    # the ids carried by the error are enough to drop the rows
+    with pytest.raises(contexts.UnknownContextType) as excinfo:
+        contexts.callback_context_get_for_chat(user_id, 77)
+    assert contexts.callback_context_delete_row(excinfo.value.context_id)
+    assert contexts.callback_context_get_for_chat(user_id, 77) is None
+
+    with pytest.raises(contexts.UnknownContextType) as excinfo:
+        contexts.message_context_get_for_message(user_id, 78)
+    assert contexts.message_context_delete_row(excinfo.value.context_id)
+    assert contexts.message_context_get_for_message(user_id, 78) is None
+
+
 def test_prune_contexts_uses_strict_cutoff():
-    """Both context pruners delete with a strict `last_updated_at < cutoff`."""
+    """
+    Both context pruners delete with a strict `last_updated_at < cutoff`.
+    """
     from helpers import constants
 
     user_id = _make_user()
@@ -300,7 +394,7 @@ def test_prune_contexts_uses_strict_cutoff():
         )
     for message_id, stamp in ((1, stale), (2, recent)):
         contexts.message_context_save_state(
-            user_id, message_id, "VOTE", "{}"
+            user_id, message_id, MESSAGE_TYPE, "{}"
         )
         _exec(
             "UPDATE messagecontextstate SET last_updated_at = "
@@ -342,7 +436,9 @@ def test_chat_whitelist_roundtrip():
 
 
 def test_chat_whitelist_batch_insert_rejects_duplicates():
-    """Batch inserts surface duplicate keys (only users ignores conflicts)."""
+    """
+    Batch inserts surface duplicate keys (only users ignores conflicts).
+    """
     user_id = _make_user()
     poll_id = _make_poll(user_id)
 
@@ -378,7 +474,8 @@ def test_username_whitelist_roundtrip():
 
     linked = whitelists.username_whitelist_set_user_id(alice.id, user_id)
     assert linked.user_id == user_id
-    assert whitelists.username_whitelist_get(poll_id, "alice").user_id == user_id
+    alice_row = whitelists.username_whitelist_get(poll_id, "alice")
+    assert alice_row is not None and alice_row.user_id == user_id
 
     created_row, created = whitelists.username_whitelist_get_or_create(
         poll_id, "carol"
@@ -411,7 +508,9 @@ def test_user_get_and_missing_tele_id():
 
 
 def test_user_get_or_create_is_idempotent_and_keeps_username():
-    """An existing row is returned untouched (`created=False`)."""
+    """
+    An existing row is returned untouched (`created=False`).
+    """
     row, created = users.user_get_or_create(TELE_ID, username="alice")
     assert created is True and row.username == "alice"
 
@@ -509,11 +608,14 @@ def test_user_batch_insert_ignores_duplicates():
     users.user_batch_insert([(TELE_ID, "alice"), (TELE_ID + 2, "carol")])
 
     rows = users.user_select()
-    assert sorted(r.tele_id for r in rows) == [TELE_ID, TELE_ID + 1, TELE_ID + 2]
+    assert sorted(r.tele_id for r in rows) == [
+        TELE_ID, TELE_ID + 1, TELE_ID + 2
+    ]
 
 
 def test_user_delete_account_cascades_and_counts_deleted_voters():
-    """open-poll registrations are dropped and deleted_voters incremented;
+    """
+    open-poll registrations are dropped and deleted_voters incremented;
     closed-poll registrations keep the row with user_id NULLed."""
     row, _ = users.user_get_or_create(TELE_ID, username="alice")
     creator, _ = users.user_get_or_create(TELE_ID + 1, username="creator")
@@ -864,7 +966,8 @@ def test_vote_rankings_are_ordered_by_voter_then_rank():
     ]
 
     assert vote_rows.vote_rankings_replace(voters_rows[0].id, []) == 2
-    assert [r.poll_voter_id for r in vote_rows.vote_rankings_for_poll(poll_id)] == [
+    ranked = vote_rows.vote_rankings_for_poll(poll_id)
+    assert [r.poll_voter_id for r in ranked] == [
         voters_rows[1].id, voters_rows[1].id
     ]
     assert vote_rows.vote_rankings_clear(voters_rows[1].id) == 2

@@ -1,4 +1,5 @@
-"""Python <-> database boundary.
+"""
+Python <-> database boundary.
 
 The bot has exactly **one** database layer: `rcv_db_py`, the pyo3 extension
 around the diesel-based `rcv_db` crate. Python never issues SQL itself; every
@@ -39,7 +40,9 @@ def _import():
 
 
 def init(url: str | None = None, max_size: int | None = None):
-    """Initialise the rust connection pool (process-wide, idempotent)."""
+    """
+    Initialise the rust connection pool (process-wide, idempotent).
+    """
     module = _import()
     if module.is_pool_initialised():
         return module
@@ -57,7 +60,9 @@ def init(url: str | None = None, max_size: int | None = None):
 
 
 def rust():
-    """The rust bridge, which must already have an initialised pool."""
+    """
+    The rust bridge, which must already have an initialised pool.
+    """
     module = _import()
     if not module.is_pool_initialised():
         raise RuntimeError(
@@ -68,7 +73,8 @@ def rust():
 
 
 def now() -> datetime.datetime:
-    """The crate clock: `Utc::now()` truncated to whole seconds.
+    """
+    The crate clock: `Utc::now()` truncated to whole seconds.
 
     Every timestamp the database holds is UTC, so comparisons against a
     stored value must use this (and never the host clock, which is local).
@@ -77,12 +83,15 @@ def now() -> datetime.datetime:
 
 
 async def aio(fn, /, *args, **kwargs):
-    """Run a blocking database call without stalling the event loop."""
+    """
+    Run a blocking database call without stalling the event loop.
+    """
     return await asyncio.to_thread(functools.partial(fn, *args, **kwargs))
 
 
 def execute_batch(sql: str) -> None:
-    """Run semicolon-separated SQL verbatim (schema bootstrap, test fixtures).
+    """
+    Run semicolon-separated SQL verbatim (schema bootstrap, test fixtures).
 
     Not to be used by bot code: everything else goes through `database.api`.
     """
