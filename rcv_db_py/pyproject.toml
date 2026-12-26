@@ -1,0 +1,11 @@
+# Read by `pyo3-stub-gen` (src/bin/stub_gen.rs) only — this crate is built with
+# plain `cargo`, not maturin. It tells the generator the python module name and
+# that the stub belongs in the repository root, next to `rcv_db_py.so`.
+[project]
+name = "rcv_db_py"
+version = "0.1.0"
+requires-python = ">=3.10"
+
+[tool.maturin]
+module-name = "rcv_db_py"
+python-source = ".."

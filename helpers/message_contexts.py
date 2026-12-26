@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import dataclasses
 from enum import StrEnum
 
@@ -5,10 +7,12 @@ from typing import Sequence
 from result import Err, Ok, Result
 from telegram import Message
 
-from database import Users
-from database.db_helpers import UserID
-from database.message_context_state import (
-    SerializableMessageContext, MessageContextStateTypes, MessageContextState
+from database import UserID
+from database import api as _api
+from database.api.contexts import MessageContextRow, UnknownContextType
+from database.api.users import UserRow
+from database.chat_context import (
+    SerializableMessageContext, MessageContextStateTypes
 )
 from helpers.constants import BLANK_ID
 from helpers.contexts import BaseVoteContext
@@ -17,8 +21,8 @@ from tele_helpers import ModifiedTeleUpdate
 
 @dataclasses.dataclass
 class ExtractedMessageContext(object):
-    user: Users
-    message_context: MessageContextState
+    user: UserRow
+    message_context: MessageContextRow
     context_type: MessageContextStateTypes
 
 
@@ -32,25 +36,24 @@ def extract_message_context(
 ) -> Result[ExtractedMessageContext, ExtractMessageContextErrors]:
     query = update.callback_query
     message_id = query.message.message_id
-    user_entry: Users = update.user
+    user_entry: UserRow = update.user
 
-    message_context_res = MessageContextState.build_from_fields(
-        user_id=user_entry.get_user_id(), message_id=message_id
-    ).safe_get()
-
-    if message_context_res.is_err():
-        return Err(ExtractMessageContextErrors.NO_MESSAGE_CONTEXT)
-
-    message_context = message_context_res.unwrap()
-    message_context_type_res = message_context.get_context_type()
-    if message_context_type_res.is_err():
-        message_context.delete()
+    try:
+        message_context = _api.contexts.message_context_get_for_message(
+            user_entry.get_user_id(), message_id
+        )
+    except UnknownContextType as e:
+        # a stored context type this version cannot read: drop the row so a
+        # later click starts a fresh vote prompt
+        _api.contexts.message_context_delete_row(e.context_id)
         return Err(ExtractMessageContextErrors.LOAD_FAILED)
 
-    message_context_type = message_context_type_res.unwrap()
+    if message_context is None:
+        return Err(ExtractMessageContextErrors.NO_MESSAGE_CONTEXT)
+
     return Ok(ExtractedMessageContext(
         user=user_entry, message_context=message_context,
-        context_type=message_context_type
+        context_type=message_context.context_type
     ))
 
 

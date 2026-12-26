@@ -10,6 +10,30 @@ jobs:
   unittests:
     runs-on: ubuntu-latest
 
+    # The bot talks to MariaDB only (peewee/SQLite are gone), so the whole
+    # suite runs against a throw-away server. The database name must contain
+    # "test": the harness truncates every table between cases.
+    services:
+      mariadb:
+        image: mariadb:11.4
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: rcv_test
+          MARIADB_USER: rcv
+          MARIADB_PASSWORD: rcv
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="healthcheck.sh --connect --innodb_initialized"
+          --health-interval=10s
+          --health-timeout=5s
+          --health-retries=12
+
+    env:
+      RCV_DB_TEST_URL: mysql://rcv:rcv@127.0.0.1:3306/rcv_test
+      # every timestamp in the database is UTC (see rcv_db/README.md)
+      TZ: UTC
+
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -23,6 +47,13 @@ jobs:
       - name: Set up Rust
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          # libmariadb-dev: mysqlclient-sys, needed to build the rcv_db_py
+          # bridge; python3-dev: linking the stub generator binaries
+          sudo apt-get install -y libmariadb-dev pkg-config python3-dev
+
       - name: Install dependencies
         run: |
           python -m venv venv
@@ -35,7 +66,20 @@ jobs:
           source venv/bin/activate
           maturin develop --bindings pyo3 --release
 
+      - name: Build rcv_db_py bridge
+        run: |
+          cargo build --release --manifest-path rcv_db_py/Cargo.toml
+          cp rcv_db_py/target/release/librcv_db_py.so rcv_db_py.so
+
+      - name: Check the generated type stubs are up to date
+        run: |
+          sh scripts/gen_stubs.sh
+          git diff --exit-code -- py_rcv.pyi rcv_db_py.pyi
+          # `git diff` ignores untracked/added files, so also fail if a stub
+          # was never committed
+          test -z "$(git status --porcelain -- py_rcv.pyi rcv_db_py.pyi)"
+
       - name: Run unit tests
         run: |
           source venv/bin/activate
-          python -m pytest unittests -v
+          python -m pytest unittests tests/test_database.py tests/test_db_py_stub.py -v

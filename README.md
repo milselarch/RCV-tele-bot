@@ -1,7 +1,8 @@
 # Ranked Choice Voting Telegram Bot
 Ranked choice voting telegram bot - try it at [@ranked_choice_voting_bot](https://t.me/ranked_choice_voting_bot)   
 Bot and webapp backends were written in Python3.12 using the python-telegram-bot bot
-library, and the peewee SQL ORM. Voting webapp interface integration was written in 
+library, with all database access going through a Rust layer (`rcv_db`, diesel)
+exposed to Python by a pyo3 bridge. Voting webapp interface integration was written in 
 Typescript using React and [react-telegram-web-app](https://github.com/vkruglikov/react-telegram-web-app) components. 
 The actual poll result calculation logic has been moved to its
 own rust repo [https://github.com/milselarch/trie_rcv](https://github.com/milselarch/trie_rcv) that is 
@@ -103,18 +104,22 @@ Project was built using `Python3.12`
    $ python3.12 -m venv venv
    $ source venv/bin/activate
    ```
-4. Install dependencies and do database initialisation
+4. Install dependencies
    ```shell
    (venv) $ python -m pip install -r requirements.txt
-   (venv) $ python -m database.py
    ```
-5. Setup `pyo3` ranked choice voting algorithm integration  
-   5.1. Install rust dependencies  
-   `sudo apt install rustc cargo`  
-   5.2. Generate python stubs  
-   `cargo run --bin stub_gen`  
-   5.3. Build the rust library  
-   `maturin develop --bindings pyo3 --release`
+   The schema is created on startup (`database/schema.sql`, applied with
+   `CREATE TABLE IF NOT EXISTS`), so there is no separate bootstrap step.
+5. Set up the `pyo3` rust extensions  
+   5.1. Install rust and native dependencies  
+   `sudo apt install rustc cargo python3-dev libmariadb-dev`  
+   5.2. Generate the python type stubs (`py_rcv.pyi`, `rcv_db_py.pyi`) so
+   editors and type checkers see the real signatures  
+   `. scripts/gen_stubs.sh`  
+   5.3. Build the tally extension  
+   `maturin develop --bindings pyo3 --release`  
+   5.4. Build the database bridge (needs `rcv_db_py.so` at the project root)  
+   `cd rcv_db_py && cargo build --release && cp target/release/librcv_db_py.so ../rcv_db_py.so`
 6. Install and run Redis cache
     - `sudo apt update`
     - `sudo apt install redis-server -y`
@@ -146,22 +151,50 @@ Tear down everything including volumes with:
 docker compose -f .\docker-compose.mariadb.yml down -v
 ```
 
-### Migrations
+### Schema
 
-Migrations are handled using `peewee-migrations`
-1. Create a new migration  
-   `pw_migrate create --database mysql://rcv_user:YOUR_PASSWORD@localhost/ranked_choice_voting" --auto migrations/<MIGRATION_NAME>`
-2. Apply the migration  
-   `pw_migrate migrate --database mysql://rcv_user:YOUR_PASSWORD@localhost/ranked_choice_voting"`
+`database/schema.sql` is the single source of truth for the schema: the bot
+applies it at startup (`CREATE TABLE IF NOT EXISTS`, so it is idempotent) and
+the Rust integration tests replay it against a scratch database. There is no
+migration framework — to change a column, edit `database/schema.sql` and
+`rcv_db/src/schema.rs` together and apply the corresponding `ALTER TABLE` to
+existing deployments.
+
+`database/schema.py::initialize_db()` then runs the idempotent legacy upgrades
+in `LEGACY_SCHEMA_UPGRADES`, so a database created before the Rust port is
+repaired in place on start-up: it adds the `users_tele_id` unique key and the
+`users_username` index that the Rust `ON DUPLICATE KEY` upserts rely on, and it
+gives legacy zero `polls.close_time` values the same nominal one-day window new
+polls get (diesel/chrono cannot deserialize `0000-00-00 00:00:00`). The
+`voterankings` CHECK constraint only exists in the fresh schema: old MariaDB
+versions ignore CHECK constraints and never dump them, and the write path
+enforces the same invariant anyway.
+
+`polls.vote_algorithm` is the last column in both files because migration 002
+added it with `ALTER TABLE`; keep it there so a data-only dump restored with
+positional `INSERT INTO polls VALUES (...)` keeps lining up.
 
 
 ### Running unit tests
-Unit tests live in `unittests/` and need the `py_rcv` Rust extension
-built (setup step 5).
+Unit tests live in `unittests/` (bot behaviour) and `tests/` (database +
+algorithm layers). The bot-interaction tests need both Rust extensions (setup
+step 5) **and** a throw-away MariaDB, because the database layer is the only
+one there is: the harness refuses to run without one rather than silently
+skipping.
+
+The quickest way to get everything locally is the dev-database bootstrap,
+which installs the MariaDB client headers, starts a server on `:3307` and
+exports the two variables below:
 
 ```shell
-(venv) $ python -m pytest unittests -v
+$ . scripts/devdb.sh          # RCV_DB_TEST_URL + TZ=UTC are set for you
+(venv) $ python -m pytest unittests tests/test_database.py -v
 ```
+
+CI (`.github/workflows/unittests.yml`) does the same thing with a `mariadb:11.4`
+service container and `RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3306/rcv_test`;
+the database name must contain `test` because every table is truncated between
+cases. `TZ=UTC` matters too: every timestamp in the database is UTC.
 
 Run a single test file:
 ```shell
@@ -173,15 +206,15 @@ so that project modules such as `handlers` can be imported.
 
 #### Fake Telegram server for tests
 
-The bot command/interaction tests do not talk to Telegram or MySQL. Instead
-they run the real `RankedChoiceBot` application against:
+The bot command/interaction tests do not talk to Telegram. Instead they run
+the real `RankedChoiceBot` application against:
 
 * `test_telegram_server/` - a small threaded fake Bot API server. It records
   every outgoing Bot API call (so tests can assert on messages, keyboards,
   callback answers, invoices, etc.), returns Bot API-shaped responses, and
   supports injecting failures for error-handling tests.
-* a throw-away SQLite database under `.test_run/` (the real config points at
-  MySQL), and
+* a throw-away MariaDB database selected by `RCV_DB_TEST_URL` (see
+  `scripts/devdb.sh`), reached through the `rcv_db_py` pool, and
 * a generated test config under `.test_run/config/config.yml`. No developer
   `config/config.yml` is read or modified.
 
@@ -199,13 +232,23 @@ Run just the bot interaction tests with:
 (venv) $ python -m pytest unittests -v
 ```
 
-The SQLite adaptation in `test_telegram_server/harness.py` also relaxes a few
-MySQL-specific model details (for example `DEFAULT CHARSET` and
-`Polls.close_time` nullability) for the duration of a test only.
+To run them, build the `rcv_db_py` extension and start the dev MariaDB (see
+`scripts/devdb.sh`), then:
+
+```shell
+(venv) $ RCV_DB_TEST_URL=mysql://rcv:rcv@127.0.0.1:3307/rcv_test \
+    TZ=UTC python -m pytest unittests tests -v
+```
+
+The harness opens the `rcv_db_py` pool against that database and applies
+`database/schema.sql`; the database name must contain `test` because every
+table is truncated between tests. `TZ=UTC` matters: every timestamp in the
+database is UTC.
 
 
 ### Database Schema
-Database ORM definition can be found in `database.py`
+The DDL lives in `database/schema.sql`; the Rust row definitions are in
+`rcv_db/src/schema.rs`
 
 ![Schema Image](https://raw.githubusercontent.com/milselarch/RCV-tele-bot/master/database/db-diagram.svg)
 
@@ -225,6 +268,12 @@ Production build instructions:
 1. `firebase init`
 2. `npm run build`
 3. `firebase deploy`
+
+### Conventions
+
+House style and the rules a change is reviewed against live in
+[`AGENTS.md`](AGENTS.md) (docstring layout, explicit base classes, strict
+typing, where SQL is allowed, how the stubs and tests are regenerated/run).
 
 ### TODO:
 1. webapp for poll creation and management

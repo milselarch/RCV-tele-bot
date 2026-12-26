@@ -6,7 +6,8 @@ import datetime
 import json
 import unittest
 
-from database import Payments, Polls, SupportTickets
+from database import backend
+from database.api import payments, polls, users
 from helpers import constants, strings
 from handlers.payment_handlers import IncreaseVoterLimitParams
 from unittests.base import BotTestCase
@@ -27,7 +28,8 @@ class PaymentTestCase(BotTestCase):
         self.assert_ok(response)
         invoice_call = response.last_call("sendInvoice")
         self.assertIsNotNone(invoice_call)
-        receipt = Payments.select().order_by(Payments.id.desc()).get()
+        creator_id = users.user_get_by_tele_id(creator.id).id
+        receipt = payments.payment_list_by_user(creator_id)[-1]
         return response, invoice_call, receipt
 
     def payment_amount(self, voters_increase: int) -> int:
@@ -169,11 +171,15 @@ class TestPreCheckout(PaymentTestCase):
     def test_pre_checkout_expired_receipt(self):
         creator, poll_id = self.make_poll()
         _, _, receipt = self.send_max_voters_invoice(creator, poll_id)
-        Payments.update(
-            created_at=datetime.datetime.now()
+        expired = (
+            backend.now()
             - constants.RECEIPT_VALIDITY_BACKLOG
             - datetime.timedelta(hours=1)
-        ).where(Payments.id == receipt.id).execute()
+        )
+        backend.execute_batch(
+            "UPDATE payments SET created_at = "
+            f"'{expired:%Y-%m-%d %H:%M:%S}' WHERE id = {receipt.id}"
+        )
         response = self.h.pre_checkout(receipt.invoice_payload, user=creator)
         answer = response.last_call("answerPreCheckoutQuery")
         self.assertFalse(answer.params["ok"])
@@ -229,9 +235,9 @@ class TestSuccessfulPayment(PaymentTestCase):
         )
         self.assertIn("from 20 to 24", response.last_text)
 
-        poll = Polls.get_by_id(poll_id)
+        poll = polls.poll_get(poll_id)
         self.assertEqual(24, poll.max_voters)
-        receipt = Payments.get_by_id(receipt.id)
+        receipt = payments.payment_get(receipt.id)
         self.assertTrue(receipt.paid)
         self.assertTrue(receipt.processed)
         self.assertEqual(
@@ -257,7 +263,7 @@ class TestSuccessfulPayment(PaymentTestCase):
         self.assert_text_contains(response, "Error loading invoice info")
 
     def test_nested_handler_missing_poll(self):
-        receipt = Payments.create(user_id=1, amount=1)
+        receipt = payments.payment_create(1, 1)
         payload = json.dumps({
             "invoice_type": "INCREASE_VOTER_LIMIT",
             "payment_id": receipt.id,
@@ -270,7 +276,7 @@ class TestSuccessfulPayment(PaymentTestCase):
         )
         self.assertFalse(response.errors)
         self.assert_text_contains(response, "Failed to get poll #999999")
-        self.assertFalse(Payments.get_by_id(receipt.id).processed)
+        self.assertFalse(payments.payment_get(receipt.id).processed)
 
     def test_nested_handler_missing_receipt(self):
         payload = json.dumps(
@@ -321,11 +327,7 @@ class TestPaymentStartParam(PaymentTestCase):
 
     def test_start_receipt_invalid_invoice_payload(self):
         creator = self.user(73_002, "creator")
-        receipt = Payments.create(
-            user_id=1,
-            amount=1,
-            invoice_payload="not-json",
-        )
+        receipt = payments.payment_create(1, 1, invoice_payload="not-json")
         response = self.h.command(
             f"/{Command.START} receipt={receipt.id}", user=creator
         )
@@ -377,10 +379,9 @@ class TestPaySupport(PaymentTestCase):
         response = self.h.send("ref123 reason text", user=user)
         self.assert_ok(response)
         self.assertIn("Support ticket #", response.last_text)
-        self.assertTrue(SupportTickets.select().exists())
-        ticket = (
-            SupportTickets.select().order_by(SupportTickets.id.desc()).get()
-        )
+        tickets = payments.support_ticket_list()
+        self.assertEqual(1, len(tickets))
+        ticket = tickets[-1]
         self.assertEqual("ref123 reason text", ticket.info)
         self.assertTrue(ticket.is_payment_support)
 
@@ -397,7 +398,9 @@ class TestPaySupport(PaymentTestCase):
         self.h.command(f"/{Command.PAY_SUPPORT}", user=user)
         response = self.h.send("details", user=user)
         self.assert_text_contains(response, "Support ticket #")
-        self.assertEqual("details", SupportTickets.select().get().info)
+        self.assertEqual(
+            "details", payments.support_ticket_list()[-1].info
+        )
 
     def test_paysupport_start_without_details_prompts(self):
         user = self.user(75_003, "user")
@@ -406,7 +409,7 @@ class TestPaySupport(PaymentTestCase):
         self.assert_text_contains(
             response, "Please provide your support ticket details"
         )
-        self.assertFalse(SupportTickets.select().exists())
+        self.assertEqual([], payments.support_ticket_list())
 
 
 if __name__ == "__main__":

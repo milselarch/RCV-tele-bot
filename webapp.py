@@ -5,7 +5,7 @@ import dataclasses
 
 from helpers.config_loader import ConfigLoader, BotConfig
 from poll_service import PollService
-from database.database import Users
+from database import api as _api
 
 from fastapi import FastAPI, APIRouter
 from pydantic import BaseModel
@@ -123,7 +123,7 @@ class VotingWebApp(PollService):
         user_info = json.loads(user_json_str)
 
         tele_id = int(user_info['id'])
-        user_res = Users.get_from_tele_id(tele_id)
+        user_res = _api.users.user_safe_get_by_tele_id(tele_id)
         if user_res.is_err():
             return JSONResponse(
                 status_code=400, content={'error': 'User not found'}
