@@ -81,7 +81,6 @@ CREATE TABLE IF NOT EXISTS `polls` (
   `close_time` datetime NOT NULL,
   `open_time` datetime NOT NULL,
   `closed` tinyint(1) NOT NULL,
-  `vote_algorithm` smallint(6) NOT NULL,
   `open_registration` tinyint(1) NOT NULL,
   `auto_refill` tinyint(1) NOT NULL,
   `creator_id` bigint(20) NOT NULL,
@@ -89,6 +88,10 @@ CREATE TABLE IF NOT EXISTS `polls` (
   `num_voters` int(11) NOT NULL,
   `num_votes` int(11) NOT NULL,
   `deleted_voters` int(11) NOT NULL,
+  -- `vote_algorithm` was added to the pre-port schema by migration 002, so it
+  -- is the last column of a migrated production table; keep it last here too
+  -- so a positional `INSERT INTO polls VALUES (...)` dump restores correctly.
+  `vote_algorithm` smallint(6) NOT NULL,
   PRIMARY KEY (`id`),
   KEY `polls_creator_id` (`creator_id`),
   CONSTRAINT `polls_ibfk_1` FOREIGN KEY (`creator_id`) REFERENCES `users` (`id`) ON DELETE CASCADE

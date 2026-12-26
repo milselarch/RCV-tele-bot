@@ -86,6 +86,9 @@ diesel::table! {
         num_voters -> Integer,
         num_votes -> Integer,
         deleted_voters -> Integer,
+        // Last in a migrated production table too: migration 002 added this
+        // column with `ALTER TABLE`, which appends it (see
+        // `database/schema.sql`).
         vote_algorithm -> SmallInt,
     }
 }

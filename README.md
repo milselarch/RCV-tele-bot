@@ -160,6 +160,20 @@ migration framework — to change a column, edit `database/schema.sql` and
 `rcv_db/src/schema.rs` together and apply the corresponding `ALTER TABLE` to
 existing deployments.
 
+`database/schema.py::initialize_db()` then runs the idempotent legacy upgrades
+in `LEGACY_SCHEMA_UPGRADES`, so a database created before the Rust port is
+repaired in place on start-up: it adds the `users_tele_id` unique key and the
+`users_username` index that the Rust `ON DUPLICATE KEY` upserts rely on, and it
+gives legacy zero `polls.close_time` values the same nominal one-day window new
+polls get (diesel/chrono cannot deserialize `0000-00-00 00:00:00`). The
+`voterankings` CHECK constraint only exists in the fresh schema: old MariaDB
+versions ignore CHECK constraints and never dump them, and the write path
+enforces the same invariant anyway.
+
+`polls.vote_algorithm` is the last column in both files because migration 002
+added it with `ALTER TABLE`; keep it there so a data-only dump restored with
+positional `INSERT INTO polls VALUES (...)` keeps lining up.
+
 
 ### Running unit tests
 Unit tests live in `unittests/` (bot behaviour) and `tests/` (database +

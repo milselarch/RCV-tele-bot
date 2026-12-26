@@ -146,6 +146,12 @@ what raises, which transaction something belongs to).
 * **Schema changes touch two files:** `database/schema.sql` (authoritative DDL,
   applied with `CREATE TABLE IF NOT EXISTS`) and `rcv_db/src/schema.rs`. An
   existing deployment needs the `ALTER TABLE` written out by hand.
+* **Legacy databases are repaired at startup, not by hand.**
+  `database/schema.py::LEGACY_SCHEMA_UPGRADES` holds every pre-port fix-up and
+  `upgrade_legacy_schema()` must stay idempotent (`IF NOT EXISTS`, guarded
+  `UPDATE`), because `initialize_db()` runs it on every start and in every
+  test. New column order must match a migrated production table: columns added
+  after the initial deploy go last, so positional dumps keep lining up.
 * **Rows are immutable snapshots.** `XxxRow.from_row(...)` adapters, no ORM
   objects, no lazy loading, no `save()`.
 

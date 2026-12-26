@@ -656,6 +656,57 @@ def test_now_matches_backend_clock():
     assert delta < 300
 
 
+# ----------------------------------------------------------------- schema --
+
+def test_legacy_schema_upgrade_is_idempotent_and_repairs_exported_data():
+    """
+    A pre-port database is repaired by `upgrade_legacy_schema()`.
+
+    Two differences from the current schema break the rust layer, and both are
+    fixed by the startup upgrade: legacy `polls.close_time` is the zero date
+    (diesel/chrono cannot deserialize it) and legacy `users` has no unique key
+    on `tele_id` (the `ON DUPLICATE KEY` upserts then insert duplicates). The
+    upgrade must also be safe to run repeatedly, since it runs on every start.
+    """
+    tele_id = 9_900_100_099
+    creator = _make_user(tele_id=tele_id)
+    open_time = backend.now()
+    poll = polls.poll_create(
+        "legacy poll", creator, open_time + datetime.timedelta(days=1),
+        open_time=open_time,
+    )
+
+    try:
+        # the pre-port export: no unique/index keys, zero close_time
+        _exec(
+            "ALTER TABLE `users` DROP INDEX `users_tele_id`, "
+            "DROP INDEX `users_username`;"
+        )
+        _exec(
+            "SET @old_sql_mode = @@SESSION.sql_mode;"
+            "SET SESSION sql_mode = 'NO_AUTO_VALUE_ON_ZERO';"
+            "UPDATE `polls` SET `close_time` = '0000-00-00 00:00:00' "
+            f"WHERE `id` = {poll.id};"
+            "SET SESSION sql_mode = @old_sql_mode;"
+        )
+        with pytest.raises(Exception, match="close_time"):
+            polls.poll_get(poll.id)
+    finally:
+        # twice, because `initialize_db()` runs this on every start; the
+        # finally keeps a regression in the upgrade from breaking later tests,
+        # which rely on the unique key existing
+        schema.upgrade_legacy_schema()
+        schema.upgrade_legacy_schema()
+
+    repaired = polls.poll_get(poll.id)
+    assert repaired.close_time == open_time + datetime.timedelta(days=1)
+
+    existing, created = users.user_get_or_create(tele_id, "ignored")
+    assert created is False
+    assert existing.id == creator
+    assert len(users.user_select(tele_id=tele_id)) == 1
+
+
 # ------------------------------------------------------------------- polls --
 
 def _make_poll_options(poll_id: int, names) -> list:

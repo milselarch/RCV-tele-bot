@@ -1,9 +1,14 @@
 """
-Schema bootstrap and the maintenance helpers that operate on whole tables.
+Schema bootstrap, legacy-database upgrades and whole-table maintenance.
 
 `database/schema.sql` is the single source of truth for the DDL: it is what
 `initialize_db()` applies at startup, what the rust integration tests replay
 against `rcv_db`, and what the test harness truncates between cases.
+
+Databases created before the rust port are brought up to that DDL by
+`upgrade_legacy_schema()`, which `initialize_db()` runs on every start. Both
+halves are idempotent, so an up-to-date database pays only for an `ALTER TABLE`
+that changes nothing.
 """
 
 from __future__ import annotations
@@ -33,6 +38,29 @@ TABLES = (
 
 DEFAULT_PORT = 3306
 
+#: Fix-ups for databases created by the pre-port (peewee) schema.
+#:
+#: * `users_tele_id` / `users_username` are what the rust upserts need. The
+#:   legacy dump only has `PRIMARY KEY (id)`, and without the unique key on
+#:   `tele_id` the `ON DUPLICATE KEY` paths silently insert a second row per
+#:   telegram id instead of updating the existing one.
+#: * `polls.close_time` was a `NOT NULL` column whose python default was
+#:   `None`, so old deployments wrote the zero date. Diesel/chrono cannot
+#:   deserialize `0000-00-00 00:00:00`, which makes every poll read fail, so
+#:   those rows are given the same nominal one-day window new polls use
+#:   (`DEFAULT_POLL_WINDOW` in `helpers/chat_contexts.py`).
+#:
+#: Both statements are idempotent (`IF NOT EXISTS`, and the `UPDATE` matches
+#: nothing once repaired), so this can run on every startup.
+LEGACY_SCHEMA_UPGRADES = """
+ALTER TABLE `users`
+  ADD UNIQUE KEY IF NOT EXISTS `users_tele_id` (`tele_id`),
+  ADD KEY IF NOT EXISTS `users_username` (`username`);
+UPDATE `polls`
+  SET `close_time` = DATE_ADD(`open_time`, INTERVAL 1 DAY)
+  WHERE `close_time` = '0000-00-00 00:00:00';
+"""
+
 
 def schema_sql() -> str:
     return SCHEMA_PATH.read_text(encoding="utf-8")
@@ -57,12 +85,26 @@ def build_url(
     )
 
 
+def upgrade_legacy_schema() -> None:
+    """
+    Bring a pre-port database up to the current schema (idempotent).
+
+    Adds the `users` keys the rust upserts rely on and repairs legacy zero
+    `polls.close_time` values; see `LEGACY_SCHEMA_UPGRADES` for why each one
+    exists. A database created from `database/schema.sql` is already correct,
+    so the statements are no-ops there.
+    """
+    backend.execute_batch(LEGACY_SCHEMA_UPGRADES)
+
+
 def initialize_db(db_config, url: str | None = None) -> None:
     """
-    Open the connection pool and create any missing tables.
+    Open the connection pool, create any missing tables, upgrade legacy ones.
 
-    Idempotent: the pool is created once per process, and every statement in
-    `database/schema.sql` is `CREATE TABLE IF NOT EXISTS`.
+    Idempotent: the pool is created once per process, every statement in
+    `database/schema.sql` is `CREATE TABLE IF NOT EXISTS`, and
+    `upgrade_legacy_schema()` only changes a database that predates the rust
+    port.
     """
     if url is None:
         url = build_url(
@@ -74,6 +116,7 @@ def initialize_db(db_config, url: str | None = None) -> None:
         )
     backend.init(url)
     backend.execute_batch(schema_sql())
+    upgrade_legacy_schema()
 
 
 def truncate_all() -> None:

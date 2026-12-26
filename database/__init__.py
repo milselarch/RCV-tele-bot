@@ -17,7 +17,9 @@ from .chat_context import (
     SerializableMessageContext,
 )
 from .errors import DoesNotExist, MultipleObjectsReturned
-from .schema import initialize_db, schema_sql, truncate_all
+from .schema import (
+    initialize_db, schema_sql, truncate_all, upgrade_legacy_schema
+)
 from .subscription_tiers import SubscriptionTiers
 from .types import UserID
 
@@ -35,4 +37,5 @@ __all__ = [
     "initialize_db",
     "schema_sql",
     "truncate_all",
+    "upgrade_legacy_schema",
 ]
