@@ -86,9 +86,9 @@ def poll_voter_register(
             ignore_voter_limit=ignore_voter_limit,
             from_whitelist=from_whitelist,
         )
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
-    except rust.VoterLimitReached as e:
+    except backend.VoterLimitReached as e:
         raise VoterLimitReached(poll_id) from e
     return PollVoterRow.from_row(row), created
 

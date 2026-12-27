@@ -57,6 +57,354 @@ class DatabaseError(RcvDbError):
     """
     ...
 
+class Db:
+    r"""
+    Handle for the bridge functions.
+    
+    Everything in [`api`] is a `#[staticmethod]` on this class rather than a
+    module-level function, so that python can *name* the type:
+    `database/backend.py` annotates `rust()` as returning `Db`, and that
+    annotation is what makes every call site type-checked by mypy (a module
+    object has no nameable type, so `backend.rust()` would otherwise be `Any`).
+    """
+    @staticmethod
+    def payment_create(user_id:builtins.int, amount:builtins.int, telegram_payment_charge_id:builtins.str='', invoice_payload:builtins.str='') -> Payment:
+        r"""
+        Create an unpaid payment. Pass the charge id + payload when known, so no
+        empty strings are stored.
+        """
+    @staticmethod
+    def payment_get(payment_id:builtins.int) -> Payment: ...
+    @staticmethod
+    def payment_get_by_charge_id(charge_id:builtins.str) -> Payment:
+        r"""
+        `Payments.build_from_fields(telegram_payment_charge_id=...).safe_get()`
+        """
+    @staticmethod
+    def payment_update(payment_id:builtins.int, **kwargs) -> Payment: ...
+    @staticmethod
+    def payment_apply_voter_increase(poll_id:builtins.int, payment_id:builtins.int, voters_increase:builtins.int) -> tuple[builtins.int, builtins.int, Payment]:
+        r"""
+        Raise a poll's voter limit and mark the receipt processed, atomically.
+        Returns `(initial_max_voters, new_max_voters, receipt)`.
+        """
+    @staticmethod
+    def payment_prune_expired() -> None:
+        r"""
+        Drop unrefunded payments older than `2 x RECEIPT_VALIDITY_BACKLOG`.
+        """
+    @staticmethod
+    def payment_list_by_user(user_id:builtins.int) -> builtins.list[Payment]: ...
+    @staticmethod
+    def support_ticket_create(info:builtins.str, is_payment_support:builtins.bool=False, resolved:builtins.bool=False) -> SupportTicket: ...
+    @staticmethod
+    def support_ticket_get(ticket_id:builtins.int) -> SupportTicket: ...
+    @staticmethod
+    def support_ticket_list(resolved:typing.Optional[builtins.bool]=None) -> builtins.list[SupportTicket]: ...
+    @staticmethod
+    def polls_create(desc:builtins.str, creator_id:builtins.int, open_time:datetime.datetime, close_time:datetime.datetime, vote_algorithm:builtins.int=0, open_registration:builtins.bool=False, max_voters:builtins.int=10, auto_refill:builtins.bool=False, num_voters:builtins.int=0) -> Poll:
+        r"""
+        Create a poll. `closed` starts at false; counters start at 0 unless
+        `num_voters` is given (poll creation pre-enrols its whitelisted voters).
+        """
+    @staticmethod
+    def polls_create_many(rows:typing.Sequence[tuple[builtins.str, builtins.int, datetime.datetime, datetime.datetime, builtins.int, builtins.bool, builtins.int, builtins.bool]]) -> builtins.int:
+        r"""
+        Create many polls in one statement. Each tuple is
+        `(desc, creator_id, open_time, close_time, vote_algorithm,
+          open_registration, max_voters, auto_refill)`.
+        """
+    @staticmethod
+    def polls_get(poll_id:builtins.int) -> Poll: ...
+    @staticmethod
+    def polls_get_or_none(poll_id:builtins.int) -> typing.Optional[Poll]:
+        r"""
+        `Polls.get_or_none(...)`: `None` instead of `NotFound`.
+        """
+    @staticmethod
+    def polls_get_is_closed(poll_id:builtins.int) -> builtins.bool: ...
+    @staticmethod
+    def polls_get_as_creator(poll_id:builtins.int, user_id:builtins.int) -> Poll: ...
+    @staticmethod
+    def polls_read_poll_metadata(poll_id:builtins.int) -> PollMetadata: ...
+    @staticmethod
+    def polls_owned_polls(user_id:builtins.int) -> builtins.list[Poll]: ...
+    @staticmethod
+    def polls_count_polls_created(user_id:builtins.int) -> builtins.int: ...
+    @staticmethod
+    def polls_update(poll_id:builtins.int, update:PollUpdate) -> Poll:
+        r"""
+        Partial update; `None` fields leave their column untouched.
+        """
+    @staticmethod
+    def polls_set_closed(poll_id:builtins.int, closed:builtins.bool) -> Poll:
+        r"""
+        Flip only `polls.closed`; does not touch the recorded winner.
+        """
+    @staticmethod
+    def polls_set_poll_status(poll_id:builtins.int, closed:builtins.bool) -> Poll:
+        r"""
+        Close/reopen **and** discard the cached winner, atomically
+        (`bot.py::_set_poll_status`).
+        """
+    @staticmethod
+    def polls_bump_num_voters(poll_id:builtins.int) -> None: ...
+    @staticmethod
+    def polls_bump_num_votes(poll_id:builtins.int) -> None: ...
+    @staticmethod
+    def polls_bump_deleted_voters(poll_id:builtins.int) -> None: ...
+    @staticmethod
+    def polls_delete_owned(poll_id:builtins.int, creator_id:builtins.int) -> builtins.int:
+        r"""
+        Ownership-checked delete (`polls::delete_owned`), returns rows affected.
+        """
+    @staticmethod
+    def polls_delete(poll_id:builtins.int) -> builtins.int:
+        r"""
+        Admin delete, **no** ownership check. Authorise before calling.
+        """
+    @staticmethod
+    def users_get_by_tele_id(tele_id:builtins.int) -> User: ...
+    @staticmethod
+    def users_get_or_create_by_tele_id(tele_id:builtins.int, username:typing.Optional[builtins.str]=None) -> tuple[User, builtins.bool]:
+        r"""
+        `get_or_create` -> `(user, created)`. Atomic (`INSERT IGNORE` + re-select).
+        """
+    @staticmethod
+    def users_get_by_id(user_id:builtins.int) -> User:
+        r"""
+        Fetch by primary key.
+        """
+    @staticmethod
+    def users_create(tele_id:builtins.int, username:typing.Optional[builtins.str]=None) -> User:
+        r"""
+        Insert (peewee `Users.create`).
+        """
+    @staticmethod
+    def users_select(tele_id:typing.Optional[builtins.int]=None, username:typing.Optional[builtins.str]=None) -> builtins.list[User]:
+        r"""
+        `Users.build_from_fields(tele_id=..., username=...).select()`.
+        """
+    @staticmethod
+    def users_upsert_username(tele_id:builtins.int, username:builtins.str) -> User:
+        r"""
+        Atomic upsert: inserts with defaults, or updates the username in place.
+        """
+    @staticmethod
+    def users_select_by_username(username:builtins.str) -> builtins.list[User]:
+        r"""
+        All users with this username (the column is not unique by design).
+        """
+    @staticmethod
+    def users_update(user_id:builtins.int, **kwargs) -> User:
+        r"""
+        Partial update. Each kwarg is optional; `None` means "leave unchanged" for
+        non-nullable columns and `deleted_at=None` means "set to NULL".
+        """
+    @staticmethod
+    def users_delete_account(tele_id:builtins.int) -> None:
+        r"""
+        Delete the account and its polls atomically (see `users::delete_account`).
+        """
+    @staticmethod
+    def users_prune_deleted_users() -> builtins.list[User]:
+        r"""
+        Purge accounts soft-deleted longer than `DELETE_USERS_BACKLOG` ago.
+        """
+    @staticmethod
+    def users_select_by_tele_ids(tele_ids:typing.Sequence[builtins.int]) -> builtins.list[User]:
+        r"""
+        Users whose telegram id is in `tele_ids` (unordered).
+        """
+    @staticmethod
+    def users_batch_insert(rows:typing.Sequence[tuple[builtins.int, typing.Optional[builtins.str]]]) -> None:
+        r"""
+        Bulk create. `rows` is a list of `(tele_id, username_or_None)`.
+        Duplicate `tele_id`s are ignored (`INSERT IGNORE`), like python's
+        `Users.batch_insert`.
+        """
+    @staticmethod
+    def chat_whitelist_get_or_create(poll_id:builtins.int, chat_id:builtins.int) -> tuple[ChatWhitelist, builtins.bool]: ...
+    @staticmethod
+    def chat_whitelist_is_whitelisted(poll_id:builtins.int, chat_id:builtins.int) -> builtins.bool: ...
+    @staticmethod
+    def chat_whitelist_get(poll_id:builtins.int, chat_id:builtins.int) -> ChatWhitelist: ...
+    @staticmethod
+    def chat_whitelist_batch_insert(poll_id:builtins.int, chat_ids:typing.Sequence[builtins.int]) -> None: ...
+    @staticmethod
+    def chat_whitelist_delete(poll_id:builtins.int, chat_id:builtins.int) -> builtins.bool:
+        r"""
+        `ChatWhitelist.get(...).delete_instance()` -> whether a row was removed.
+        """
+    @staticmethod
+    def username_whitelist_batch_insert(poll_id:builtins.int, rows:typing.Sequence[tuple[builtins.str, typing.Optional[builtins.int]]]) -> None:
+        r"""
+        `rows` is a list of `(username, user_id_or_None)`.
+        """
+    @staticmethod
+    def username_whitelist_usernames_for_poll(poll_id:builtins.int) -> builtins.list[builtins.str]: ...
+    @staticmethod
+    def username_whitelist_rows_for_poll(poll_id:builtins.int) -> builtins.list[UsernameWhitelist]: ...
+    @staticmethod
+    def username_whitelist_get(poll_id:builtins.int, username:builtins.str) -> UsernameWhitelist: ...
+    @staticmethod
+    def username_whitelist_get_or_create(poll_id:builtins.int, username:builtins.str) -> tuple[UsernameWhitelist, builtins.bool]:
+        r"""
+        Resolve, creating an unlinked entry if absent -> `(row, created)`.
+        """
+    @staticmethod
+    def username_whitelist_set_user_id(entry_id:builtins.int, user_id:builtins.int) -> UsernameWhitelist: ...
+    @staticmethod
+    def init_pool(url:builtins.str, max_size:builtins.int=10, min_idle:typing.Optional[builtins.int]=None, connection_timeout:builtins.float=30.0, idle_timeout:builtins.float=600.0, max_lifetime:builtins.float=1800.0, test_on_check_out:builtins.bool=True) -> None:
+        r"""
+        Initialise the process-wide connection pool. Call once at startup.
+        
+        `url` is a DSN such as `mysql://user:pass@127.0.0.1:3306/rcv_bot`.
+        """
+    @staticmethod
+    def is_pool_initialised() -> builtins.bool:
+        r"""
+        `True` once [`init_pool`] has succeeded.
+        """
+    @staticmethod
+    def pool_state() -> builtins.dict[builtins.str, builtins.int]:
+        r"""
+        Pool statistics, for health endpoints and tests.
+        """
+    @staticmethod
+    def execute_batch(sql:builtins.str) -> None:
+        r"""
+        Run a batch of SQL statements (semicolon separated) verbatim.
+        
+        Only used for schema bootstrap (`database/schema.sql`) and test fixtures —
+        the named API functions are the supported interface for everything else.
+        """
+    @staticmethod
+    def now() -> datetime.datetime:
+        r"""
+        The crate's clock (`chrono::Utc::now().naive_utc()`), truncated to seconds.
+        
+        **Always UTC.** Every timestamp is stored as a UTC wall-clock value and read
+        back without conversion, so the python side must write UTC too (run it with
+        `TZ=UTC`, or use timezone-aware `datetime.now(timezone.utc)`): the pruning
+        cutoffs compare `now()` against stored values, and a local-time writer
+        skews them by its UTC offset. The MariaDB server's own `time_zone` does not
+        matter as long as nothing uses `NOW()` / `CURRENT_TIMESTAMP` in SQL.
+        """
+    @staticmethod
+    def callback_context_get(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str) -> CallbackContextState: ...
+    @staticmethod
+    def callback_context_get_for_chat(user_id:builtins.int, chat_id:builtins.int) -> CallbackContextState:
+        r"""
+        `CallbackContextState.build_from_fields(user_id=..., chat_id=...).safe_get()`
+        — no `context_type` filter (used to discover the active context type).
+        """
+    @staticmethod
+    def callback_context_save_state(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str, state_json:builtins.str) -> CallbackContextState:
+        r"""
+        Save state, dropping the same user+chat rows for *other* context types.
+        """
+    @staticmethod
+    def callback_context_delete(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str) -> builtins.bool: ...
+    @staticmethod
+    def callback_context_delete_by_id(context_id:builtins.int) -> builtins.bool:
+        r"""
+        Delete a callback context row by primary key.
+        """
+    @staticmethod
+    def message_context_get(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str) -> MessageContextState: ...
+    @staticmethod
+    def message_context_get_for_message(user_id:builtins.int, message_id:builtins.int) -> MessageContextState:
+        r"""
+        `MessageContextState.build_from_fields(user_id=..., message_id=...).safe_get()`
+        """
+    @staticmethod
+    def message_context_delete_by_id(context_id:builtins.int) -> builtins.bool:
+        r"""
+        Delete a message context row by primary key.
+        """
+    @staticmethod
+    def message_context_save_state(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str, state_json:builtins.str) -> MessageContextState: ...
+    @staticmethod
+    def message_context_delete(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str) -> builtins.bool: ...
+    @staticmethod
+    def prune_expired_callback_contexts() -> None: ...
+    @staticmethod
+    def prune_expired_message_contexts() -> None: ...
+    @staticmethod
+    def poll_options_for_poll(poll_id:builtins.int) -> builtins.list[PollOption]: ...
+    @staticmethod
+    def poll_options_batch_insert(poll_id:builtins.int, rows:typing.Sequence[tuple[builtins.str, builtins.int]]) -> builtins.int:
+        r"""
+        `rows` is a list of `(option_name, option_number)`.
+        """
+    @staticmethod
+    def poll_option_get(option_id:builtins.int) -> PollOption: ...
+    @staticmethod
+    def poll_voter_get_or_create(poll_id:builtins.int, user_id:builtins.int) -> tuple[PollVoter, builtins.bool]:
+        r"""
+        `PollVoters.get_or_create(poll, user)` -> `(row, created)`.
+        """
+    @staticmethod
+    def poll_voter_register(poll_id:builtins.int, user_id:builtins.int, ignore_voter_limit:builtins.bool=False, from_whitelist:builtins.bool=False) -> tuple[PollVoter, builtins.bool]:
+        r"""
+        Register a voter under the poll's `max_voters` limit (one transaction).
+        Raises `NotFound` if the poll is gone and `VoterLimitReached` if the new
+        registration was rolled back.
+        """
+    @staticmethod
+    def poll_voter_get(poll_id:builtins.int, user_id:builtins.int) -> typing.Optional[PollVoter]: ...
+    @staticmethod
+    def poll_voters_for_poll(poll_id:builtins.int) -> builtins.list[PollVoter]: ...
+    @staticmethod
+    def poll_voters_with_users(poll_id:builtins.int) -> builtins.list[VoterWithUser]:
+        r"""
+        Voters plus their account (for the voters list / username display).
+        """
+    @staticmethod
+    def poll_voter_mark_voted(poll_voter_id:builtins.int) -> None: ...
+    @staticmethod
+    def poll_voters_batch_insert(poll_id:builtins.int, user_ids:typing.Sequence[builtins.int]) -> builtins.int: ...
+    @staticmethod
+    def has_voted(poll_id:builtins.int, user_id:builtins.int) -> builtins.bool: ...
+    @staticmethod
+    def vote_rankings_replace(poll_voter_id:builtins.int, rows:typing.Sequence[tuple[typing.Optional[builtins.int], typing.Optional[builtins.int], builtins.int]]) -> builtins.int:
+        r"""
+        Replace a voter's rankings. `rows` is a list of
+        `(option_id, special_value, ranking)` — exactly one of the first two must
+        be set per row (`special_value` is `-1` abstain / `-2` withhold).
+        """
+    @staticmethod
+    def vote_rankings_clear(poll_voter_id:builtins.int) -> builtins.int: ...
+    @staticmethod
+    def vote_rankings_for_poll(poll_id:builtins.int) -> builtins.list[VoteRanking]:
+        r"""
+        All rankings for a poll, ordered by `(poll_voter_id, ranking)` — the order
+        the tally requires.
+        """
+    @staticmethod
+    def cast_vote(poll_id:builtins.int, poll_voter_id:builtins.int, rows:typing.Sequence[tuple[typing.Optional[builtins.int], typing.Optional[builtins.int], builtins.int]]) -> builtins.bool:
+        r"""
+        The whole atomic vote-cast transaction. Returns `is_first_vote`.
+        """
+    @staticmethod
+    def poll_winner_save(poll_id:builtins.int, option_id:typing.Optional[builtins.int]) -> PollWinner:
+        r"""
+        Store the tally result. `option_id=None` records a tie.
+        """
+    @staticmethod
+    def poll_winner_read_id(poll_id:builtins.int) -> typing.Optional[builtins.int]:
+        r"""
+        `Err(NotFound)` if no winner row exists, `None` if the row records a tie.
+        """
+    @staticmethod
+    def poll_winner_delete(poll_id:builtins.int) -> builtins.int: ...
+    def __new__(cls) -> Db:
+        r"""
+        The handle itself carries no state: it is a namespace for the
+        functions below and a type for python to annotate.
+        """
+
 class InternalError(RcvDbError):
     r"""
     Semantic failure inside rcv_db.
@@ -211,6 +559,15 @@ class PollOption:
         Equality with any object: `False` for a different type.
         """
 
+class PollUpdate:
+    r"""
+    Partial update for one poll: a `None` field leaves that column alone.
+    
+    A typed argument rather than `**kwargs`, so the stub lists the column names
+    and mypy checks the call sites (`database/api/polls.py::poll_update`).
+    """
+    def __new__(cls, desc:typing.Optional[builtins.str]=None, close_time:typing.Optional[datetime.datetime]=None, closed:typing.Optional[builtins.bool]=None, vote_algorithm:typing.Optional[builtins.int]=None, open_registration:typing.Optional[builtins.bool]=None, auto_refill:typing.Optional[builtins.bool]=None, max_voters:typing.Optional[builtins.int]=None, num_voters:typing.Optional[builtins.int]=None, num_votes:typing.Optional[builtins.int]=None, deleted_voters:typing.Optional[builtins.int]=None) -> PollUpdate: ...
+
 class PollVoter:
     r"""
     `pollvoters` row.
@@ -358,333 +715,4 @@ class VoterWithUser:
         r"""
         Equality with any object: `False` for a different type.
         """
-
-def callback_context_delete(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str) -> builtins.bool: ...
-
-def callback_context_delete_by_id(context_id:builtins.int) -> builtins.bool:
-    r"""
-    Delete a callback context row by primary key.
-    """
-
-def callback_context_get(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str) -> CallbackContextState: ...
-
-def callback_context_get_for_chat(user_id:builtins.int, chat_id:builtins.int) -> CallbackContextState:
-    r"""
-    `CallbackContextState.build_from_fields(user_id=..., chat_id=...).safe_get()`
-    — no `context_type` filter (used to discover the active context type).
-    """
-
-def callback_context_save_state(user_id:builtins.int, chat_id:builtins.int, context_type:builtins.str, state_json:builtins.str) -> CallbackContextState:
-    r"""
-    Save state, dropping the same user+chat rows for *other* context types.
-    """
-
-def cast_vote(poll_id:builtins.int, poll_voter_id:builtins.int, rows:typing.Sequence[tuple[typing.Optional[builtins.int], typing.Optional[builtins.int], builtins.int]]) -> builtins.bool:
-    r"""
-    The whole atomic vote-cast transaction. Returns `is_first_vote`.
-    """
-
-def chat_whitelist_batch_insert(poll_id:builtins.int, chat_ids:typing.Sequence[builtins.int]) -> None: ...
-
-def chat_whitelist_delete(poll_id:builtins.int, chat_id:builtins.int) -> builtins.bool:
-    r"""
-    `ChatWhitelist.get(...).delete_instance()` -> whether a row was removed.
-    """
-
-def chat_whitelist_get(poll_id:builtins.int, chat_id:builtins.int) -> ChatWhitelist: ...
-
-def chat_whitelist_get_or_create(poll_id:builtins.int, chat_id:builtins.int) -> tuple[ChatWhitelist, builtins.bool]: ...
-
-def chat_whitelist_is_whitelisted(poll_id:builtins.int, chat_id:builtins.int) -> builtins.bool: ...
-
-def execute_batch(sql:builtins.str) -> None:
-    r"""
-    Run a batch of SQL statements (semicolon separated) verbatim.
-    
-    Only used for schema bootstrap (`database/schema.sql`) and test fixtures —
-    the named API functions are the supported interface for everything else.
-    """
-
-def has_voted(poll_id:builtins.int, user_id:builtins.int) -> builtins.bool: ...
-
-def init_pool(url:builtins.str, max_size:builtins.int=10, min_idle:typing.Optional[builtins.int]=None, connection_timeout:builtins.float=30.0, idle_timeout:builtins.float=600.0, max_lifetime:builtins.float=1800.0, test_on_check_out:builtins.bool=True) -> None:
-    r"""
-    Initialise the process-wide connection pool. Call once at startup.
-    
-    `url` is a DSN such as `mysql://user:pass@127.0.0.1:3306/rcv_bot`.
-    """
-
-def is_pool_initialised() -> builtins.bool:
-    r"""
-    `True` once [`init_pool`] has succeeded.
-    """
-
-def message_context_delete(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str) -> builtins.bool: ...
-
-def message_context_delete_by_id(context_id:builtins.int) -> builtins.bool:
-    r"""
-    Delete a message context row by primary key.
-    """
-
-def message_context_get(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str) -> MessageContextState: ...
-
-def message_context_get_for_message(user_id:builtins.int, message_id:builtins.int) -> MessageContextState:
-    r"""
-    `MessageContextState.build_from_fields(user_id=..., message_id=...).safe_get()`
-    """
-
-def message_context_save_state(user_id:builtins.int, message_id:builtins.int, context_type:builtins.str, state_json:builtins.str) -> MessageContextState: ...
-
-def now() -> datetime.datetime:
-    r"""
-    The crate's clock (`chrono::Utc::now().naive_utc()`), truncated to seconds.
-    
-    **Always UTC.** Every timestamp is stored as a UTC wall-clock value and read
-    back without conversion, so the python side must write UTC too (run it with
-    `TZ=UTC`, or use timezone-aware `datetime.now(timezone.utc)`): the pruning
-    cutoffs compare `now()` against stored values, and a local-time writer
-    skews them by its UTC offset. The MariaDB server's own `time_zone` does not
-    matter as long as nothing uses `NOW()` / `CURRENT_TIMESTAMP` in SQL.
-    """
-
-def payment_apply_voter_increase(poll_id:builtins.int, payment_id:builtins.int, voters_increase:builtins.int) -> tuple[builtins.int, builtins.int, Payment]:
-    r"""
-    Raise a poll's voter limit and mark the receipt processed, atomically.
-    Returns `(initial_max_voters, new_max_voters, receipt)`.
-    """
-
-def payment_create(user_id:builtins.int, amount:builtins.int, telegram_payment_charge_id:builtins.str='', invoice_payload:builtins.str='') -> Payment:
-    r"""
-    Create an unpaid payment. Pass the charge id + payload when known, so no
-    empty strings are stored.
-    """
-
-def payment_get(payment_id:builtins.int) -> Payment: ...
-
-def payment_get_by_charge_id(charge_id:builtins.str) -> Payment:
-    r"""
-    `Payments.build_from_fields(telegram_payment_charge_id=...).safe_get()`
-    """
-
-def payment_list_by_user(user_id:builtins.int) -> builtins.list[Payment]: ...
-
-def payment_prune_expired() -> None:
-    r"""
-    Drop unrefunded payments older than `2 x RECEIPT_VALIDITY_BACKLOG`.
-    """
-
-def payment_update(payment_id:builtins.int, **kwargs) -> Payment: ...
-
-def poll_option_get(option_id:builtins.int) -> PollOption: ...
-
-def poll_options_batch_insert(poll_id:builtins.int, rows:typing.Sequence[tuple[builtins.str, builtins.int]]) -> builtins.int:
-    r"""
-    `rows` is a list of `(option_name, option_number)`.
-    """
-
-def poll_options_for_poll(poll_id:builtins.int) -> builtins.list[PollOption]: ...
-
-def poll_voter_get(poll_id:builtins.int, user_id:builtins.int) -> typing.Optional[PollVoter]: ...
-
-def poll_voter_get_or_create(poll_id:builtins.int, user_id:builtins.int) -> tuple[PollVoter, builtins.bool]:
-    r"""
-    `PollVoters.get_or_create(poll, user)` -> `(row, created)`.
-    """
-
-def poll_voter_mark_voted(poll_voter_id:builtins.int) -> None: ...
-
-def poll_voter_register(poll_id:builtins.int, user_id:builtins.int, ignore_voter_limit:builtins.bool=False, from_whitelist:builtins.bool=False) -> tuple[PollVoter, builtins.bool]:
-    r"""
-    Register a voter under the poll's `max_voters` limit (one transaction).
-    Raises `NotFound` if the poll is gone and `VoterLimitReached` if the new
-    registration was rolled back.
-    """
-
-def poll_voters_batch_insert(poll_id:builtins.int, user_ids:typing.Sequence[builtins.int]) -> builtins.int: ...
-
-def poll_voters_for_poll(poll_id:builtins.int) -> builtins.list[PollVoter]: ...
-
-def poll_voters_with_users(poll_id:builtins.int) -> builtins.list[VoterWithUser]:
-    r"""
-    Voters plus their account (for the voters list / username display).
-    """
-
-def poll_winner_delete(poll_id:builtins.int) -> builtins.int: ...
-
-def poll_winner_read_id(poll_id:builtins.int) -> typing.Optional[builtins.int]:
-    r"""
-    `Err(NotFound)` if no winner row exists, `None` if the row records a tie.
-    """
-
-def poll_winner_save(poll_id:builtins.int, option_id:typing.Optional[builtins.int]) -> PollWinner:
-    r"""
-    Store the tally result. `option_id=None` records a tie.
-    """
-
-def polls_bump_deleted_voters(poll_id:builtins.int) -> None: ...
-
-def polls_bump_num_voters(poll_id:builtins.int) -> None: ...
-
-def polls_bump_num_votes(poll_id:builtins.int) -> None: ...
-
-def polls_count_polls_created(user_id:builtins.int) -> builtins.int: ...
-
-def polls_create(desc:builtins.str, creator_id:builtins.int, open_time:datetime.datetime, close_time:datetime.datetime, vote_algorithm:builtins.int=0, open_registration:builtins.bool=False, max_voters:builtins.int=10, auto_refill:builtins.bool=False, num_voters:builtins.int=0) -> Poll:
-    r"""
-    Create a poll. `closed` starts at false; counters start at 0 unless
-    `num_voters` is given (poll creation pre-enrols its whitelisted voters).
-    """
-
-def polls_create_many(rows:typing.Sequence[tuple[builtins.str, builtins.int, datetime.datetime, datetime.datetime, builtins.int, builtins.bool, builtins.int, builtins.bool]]) -> builtins.int:
-    r"""
-    Create many polls in one statement. Each tuple is
-    `(desc, creator_id, open_time, close_time, vote_algorithm,
-      open_registration, max_voters, auto_refill)`.
-    """
-
-def polls_delete(poll_id:builtins.int) -> builtins.int:
-    r"""
-    Admin delete, **no** ownership check. Authorise before calling.
-    """
-
-def polls_delete_owned(poll_id:builtins.int, creator_id:builtins.int) -> builtins.int:
-    r"""
-    Ownership-checked delete (`polls::delete_owned`), returns rows affected.
-    """
-
-def polls_get(poll_id:builtins.int) -> Poll: ...
-
-def polls_get_as_creator(poll_id:builtins.int, user_id:builtins.int) -> Poll: ...
-
-def polls_get_is_closed(poll_id:builtins.int) -> builtins.bool: ...
-
-def polls_get_or_none(poll_id:builtins.int) -> typing.Optional[Poll]:
-    r"""
-    `Polls.get_or_none(...)`: `None` instead of `NotFound`.
-    """
-
-def polls_owned_polls(user_id:builtins.int) -> builtins.list[Poll]: ...
-
-def polls_read_poll_metadata(poll_id:builtins.int) -> PollMetadata: ...
-
-def polls_set_closed(poll_id:builtins.int, closed:builtins.bool) -> Poll: ...
-
-def polls_set_poll_status(poll_id:builtins.int, closed:builtins.bool) -> Poll:
-    r"""
-    Close/reopen **and** discard the cached winner, atomically
-    (`bot.py::_set_poll_status`).
-    """
-
-def polls_update(poll_id:builtins.int, **kwargs) -> Poll:
-    r"""
-    Partial update; omitted kwargs leave the column untouched.
-    """
-
-def pool_state() -> builtins.dict[builtins.str, builtins.int]:
-    r"""
-    Pool statistics, for health endpoints and tests.
-    """
-
-def prune_expired_callback_contexts() -> None: ...
-
-def prune_expired_message_contexts() -> None: ...
-
-def support_ticket_create(info:builtins.str, is_payment_support:builtins.bool=False, resolved:builtins.bool=False) -> SupportTicket: ...
-
-def support_ticket_get(ticket_id:builtins.int) -> SupportTicket: ...
-
-def support_ticket_list(resolved:typing.Optional[builtins.bool]=None) -> builtins.list[SupportTicket]: ...
-
-def username_whitelist_batch_insert(poll_id:builtins.int, rows:typing.Sequence[tuple[builtins.str, typing.Optional[builtins.int]]]) -> None:
-    r"""
-    `rows` is a list of `(username, user_id_or_None)`.
-    """
-
-def username_whitelist_get(poll_id:builtins.int, username:builtins.str) -> UsernameWhitelist: ...
-
-def username_whitelist_get_or_create(poll_id:builtins.int, username:builtins.str) -> tuple[UsernameWhitelist, builtins.bool]:
-    r"""
-    Resolve, creating an unlinked entry if absent -> `(row, created)`.
-    """
-
-def username_whitelist_rows_for_poll(poll_id:builtins.int) -> builtins.list[UsernameWhitelist]: ...
-
-def username_whitelist_set_user_id(entry_id:builtins.int, user_id:builtins.int) -> UsernameWhitelist: ...
-
-def username_whitelist_usernames_for_poll(poll_id:builtins.int) -> builtins.list[builtins.str]: ...
-
-def users_batch_insert(rows:typing.Sequence[tuple[builtins.int, typing.Optional[builtins.str]]]) -> None:
-    r"""
-    Bulk create. `rows` is a list of `(tele_id, username_or_None)`.
-    Duplicate `tele_id`s are ignored (`INSERT IGNORE`), like python's
-    `Users.batch_insert`.
-    """
-
-def users_create(tele_id:builtins.int, username:typing.Optional[builtins.str]=None) -> User:
-    r"""
-    Insert (peewee `Users.create`).
-    """
-
-def users_delete_account(tele_id:builtins.int) -> None:
-    r"""
-    Delete the account and its polls atomically (see `users::delete_account`).
-    """
-
-def users_get_by_id(user_id:builtins.int) -> User:
-    r"""
-    Fetch by primary key.
-    """
-
-def users_get_by_tele_id(tele_id:builtins.int) -> User: ...
-
-def users_get_or_create_by_tele_id(tele_id:builtins.int, username:typing.Optional[builtins.str]=None) -> tuple[User, builtins.bool]:
-    r"""
-    `get_or_create` -> `(user, created)`. Atomic (`INSERT IGNORE` + re-select).
-    """
-
-def users_prune_deleted_users() -> builtins.list[User]:
-    r"""
-    Purge accounts soft-deleted longer than `DELETE_USERS_BACKLOG` ago.
-    """
-
-def users_select(tele_id:typing.Optional[builtins.int]=None, username:typing.Optional[builtins.str]=None) -> builtins.list[User]:
-    r"""
-    `Users.build_from_fields(tele_id=..., username=...).select()`.
-    """
-
-def users_select_by_tele_ids(tele_ids:typing.Sequence[builtins.int]) -> builtins.list[User]:
-    r"""
-    Users whose telegram id is in `tele_ids` (unordered).
-    """
-
-def users_select_by_username(username:builtins.str) -> builtins.list[User]:
-    r"""
-    All users with this username (the column is not unique by design).
-    """
-
-def users_update(user_id:builtins.int, **kwargs) -> User:
-    r"""
-    Partial update. Each kwarg is optional; `None` means "leave unchanged" for
-    non-nullable columns and `deleted_at=None` means "set to NULL".
-    """
-
-def users_upsert_username(tele_id:builtins.int, username:builtins.str) -> User:
-    r"""
-    Atomic upsert: inserts with defaults, or updates the username in place.
-    """
-
-def vote_rankings_clear(poll_voter_id:builtins.int) -> builtins.int: ...
-
-def vote_rankings_for_poll(poll_id:builtins.int) -> builtins.list[VoteRanking]:
-    r"""
-    All rankings for a poll, ordered by `(poll_voter_id, ranking)` — the order
-    the tally requires.
-    """
-
-def vote_rankings_replace(poll_voter_id:builtins.int, rows:typing.Sequence[tuple[typing.Optional[builtins.int], typing.Optional[builtins.int], builtins.int]]) -> builtins.int:
-    r"""
-    Replace a voter's rankings. `rows` is a list of
-    `(option_id, special_value, ranking)` — exactly one of the first two must
-    be set per row (`special_value` is `-1` abstain / `-2` withhold).
-    """
 

@@ -32,7 +32,7 @@ def payment_get(payment_id: int):
     rust = backend.rust()
     try:
         return rust.payment_get(payment_id)
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -43,7 +43,7 @@ def payment_get_by_charge_id(telegram_payment_charge_id: str):
     rust = backend.rust()
     try:
         return rust.payment_get_by_charge_id(telegram_payment_charge_id)
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -106,7 +106,7 @@ def support_ticket_get(ticket_id: int):
     rust = backend.rust()
     try:
         return rust.support_ticket_get(ticket_id)
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 

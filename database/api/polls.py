@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime
 from dataclasses import dataclass
-from typing import List, Literal, Optional, Sequence
+from typing import List, Optional, Sequence
 
 from result import Err, Ok, Result
 
@@ -36,28 +36,15 @@ _POLL_FIELDS = (
     "vote_algorithm",
 )
 
-#: Columns a caller may change through `poll_update`.
-_UPDATABLE = {
-    "desc",
-    "close_time",
-    "closed",
-    "vote_algorithm",
-    "open_registration",
-    "auto_refill",
-    "max_voters",
-    "num_voters",
-    "num_votes",
-    "deleted_voters",
-}
 
-
-@dataclass
+@dataclass(frozen=True)
 class PollRow(object):
     """
-    Immutable snapshot of a `polls` row.
+    One `polls` row.
     """
 
     id: int
+    #: The question: the column is called `desc`.
     desc: str
     close_time: datetime.datetime
     open_time: datetime.datetime
@@ -153,28 +140,6 @@ class PollMetadataRow(object):
         )
 
 
-WriteFnName = Literal[
-    "polls_update", "polls_set_closed", "polls_set_poll_status"
-]
-
-
-def _rust_poll_row(
-    poll_id: int, fn_name: WriteFnName, *args, **kwargs
-) -> PollRow:
-    """
-    Call a bridge write that returns the updated poll.
-
-    The bridge surfaces a missing row as `rcv_db_py.NotFound`; callers
-    expect `DoesNotExist`, so normalise it.
-    """
-    rust = backend.rust()
-    try:
-        fn = getattr(rust, fn_name)
-        return PollRow.from_row(fn(poll_id, *args, **kwargs))
-    except rust.NotFound as e:
-        raise DoesNotExist(poll_id) from e
-
-
 # ------------------------------------------------------------------- reads --
 
 def poll_get(poll_id: int) -> PollRow:
@@ -184,7 +149,7 @@ def poll_get(poll_id: int) -> PollRow:
     rust = backend.rust()
     try:
         return PollRow.from_row(rust.polls_get(poll_id))
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
 
@@ -209,7 +174,7 @@ def poll_get_or_none_by_creator(
         return PollRow.from_row(
             rust.polls_get_as_creator(poll_id, creator_id)
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -220,7 +185,7 @@ def poll_get_is_closed(poll_id: int) -> Result[bool, None]:
     rust = backend.rust()
     try:
         return Ok(rust.polls_get_is_closed(poll_id))
-    except rust.NotFound:
+    except backend.NotFound:
         return Err(None)
 
 
@@ -235,7 +200,7 @@ def poll_get_as_creator(
         return Ok(
             PollRow.from_row(rust.polls_get_as_creator(poll_id, user_id))
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return Err(DoesNotExist(poll_id))
 
 
@@ -250,7 +215,7 @@ def poll_read_poll_metadata(poll_id: int) -> PollMetadataRow:
         return PollMetadataRow.from_row(
             rust.polls_read_poll_metadata(poll_id)
         )
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
 
@@ -321,34 +286,71 @@ def poll_create_many(rows: Sequence[Sequence]) -> int:
     return backend.rust().polls_create_many(rows)
 
 
-def poll_update(poll_id: int, **fields) -> PollRow:
+def poll_update(
+    poll_id: int,
+    *,
+    desc: Optional[str] = None,
+    close_time: Optional[datetime.datetime] = None,
+    closed: Optional[bool] = None,
+    vote_algorithm: Optional[int] = None,
+    open_registration: Optional[bool] = None,
+    auto_refill: Optional[bool] = None,
+    max_voters: Optional[int] = None,
+    num_voters: Optional[int] = None,
+    num_votes: Optional[int] = None,
+    deleted_voters: Optional[int] = None,
+) -> PollRow:
     """
-    Partial update: only the supplied columns are written.
+    Partial update: `None` leaves that column alone.
+
+    The columns are spelled out (rather than `**fields`) so a typo is a type
+    error at the call site: the bridge's `PollUpdate` constructor is generated
+    into `rcv_db_py.pyi` with exactly these names.
 
     Unlike the pre-port `user.save()` style this never reads the row first, so
     two concurrent updates cannot clobber each other's columns.
     """
-    unknown = set(fields) - _UPDATABLE
-    if unknown:
-        raise TypeError(f"unexpected poll fields: {sorted(unknown)}")
-    if not fields:
-        return poll_get(poll_id)
-    return _rust_poll_row(poll_id, "polls_update", **fields)
+    rust = backend.rust()
+    update = backend.PollUpdate(
+        desc=desc,
+        close_time=close_time,
+        closed=closed,
+        vote_algorithm=vote_algorithm,
+        open_registration=open_registration,
+        auto_refill=auto_refill,
+        max_voters=max_voters,
+        num_voters=num_voters,
+        num_votes=num_votes,
+        deleted_voters=deleted_voters,
+    )
+    try:
+        return PollRow.from_row(rust.polls_update(poll_id, update))
+    except backend.NotFound as e:
+        raise DoesNotExist(poll_id) from e
 
 
 def poll_set_closed(poll_id: int, closed: bool) -> PollRow:
     """
     Flip only `closed` (single statement, no read-modify-write).
     """
-    return _rust_poll_row(poll_id, "polls_set_closed", closed=closed)
+    rust = backend.rust()
+    try:
+        return PollRow.from_row(rust.polls_set_closed(poll_id, closed))
+    except backend.NotFound as e:
+        raise DoesNotExist(poll_id) from e
 
 
 def poll_set_poll_status(poll_id: int, closed: bool) -> PollRow:
     """
     Flip `closed` and discard the cached winner in one transaction.
 
-    A reopened poll must not serve a stale tally."""
-    return _rust_poll_row(poll_id, "polls_set_poll_status", closed=closed)
+    A reopened poll must not serve a stale tally.
+    """
+    rust = backend.rust()
+    try:
+        return PollRow.from_row(rust.polls_set_poll_status(poll_id, closed))
+    except backend.NotFound as e:
+        raise DoesNotExist(poll_id) from e
 
 
 def poll_bump_num_voters(poll_id: int) -> None:

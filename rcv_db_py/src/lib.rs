@@ -17,6 +17,7 @@ use std::sync::OnceLock;
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
+use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 use rcv_db::errors::DbError;
 use rcv_db::pool::{self, DbPool};
@@ -65,6 +66,28 @@ db_exception!(ConnectionError, RcvDbError, "The database server could not be rea
 db_exception!(InternalError, RcvDbError, "Semantic failure inside rcv_db.");
 db_exception!(VoterLimitReached, RcvDbError, "The poll is already at max_voters; the registration was rolled back.");
 
+/// Handle for the bridge functions.
+///
+/// Everything in [`api`] is a `#[staticmethod]` on this class rather than a
+/// module-level function, so that python can *name* the type:
+/// `database/backend.py` annotates `rust()` as returning `Db`, and that
+/// annotation is what makes every call site type-checked by mypy (a module
+/// object has no nameable type, so `backend.rust()` would otherwise be `Any`).
+#[gen_stub_pyclass]
+#[pyclass(module = "rcv_db_py", frozen)]
+pub struct Db;
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl Db {
+    /// The handle itself carries no state: it is a namespace for the
+    /// functions below and a type for python to annotate.
+    #[new]
+    fn new() -> Self {
+        Db
+    }
+}
+
 /// Process-wide connection pool, initialised once by [`api::misc::init_pool`].
 static POOL: OnceLock<DbPool> = OnceLock::new();
 
@@ -87,7 +110,7 @@ pub(crate) fn to_pyerr(e: DbError) -> PyErr {
 fn pool_ref() -> PyResult<&'static DbPool> {
     POOL.get().ok_or_else(|| {
         RcvDbError::new_err(
-            "connection pool is not initialised; call rcv_db_py.init_pool(url) first",
+            "connection pool is not initialised; call init_pool(url) first",
         )
     })
 }
@@ -176,13 +199,8 @@ fn rcv_db_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("InternalError", m.py().get_type::<InternalError>())?;
     m.add("VoterLimitReached", m.py().get_type::<VoterLimitReached>())?;
 
+    m.add_class::<Db>()?;
+    m.add_class::<api::polls::PollUpdate>()?;
     api::rows::register(m)?;
-    api::misc::register(m)?;
-    api::users::register(m)?;
-    api::polls::register(m)?;
-    api::votes::register(m)?;
-    api::whitelists::register(m)?;
-    api::payments::register(m)?;
-    api::contexts::register(m)?;
     Ok(())
 }

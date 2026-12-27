@@ -26,7 +26,9 @@ stub-gen = []
 
 [dependencies]
 rcv_db = { path = "../rcv_db" }
-pyo3 = { version = "0.26", features = ["chrono"] }
+# `multiple-pymethods` lets each `api/*` module add its own
+# `#[pymethods] impl Db` block (the bridge handle, see src/lib.rs).
+pyo3 = { version = "0.26", features = ["chrono", "multiple-pymethods"] }
 chrono = "0.4"
 # Generates `rcv_db_py.pyi` (see src/bin/stub_gen.rs and pyproject.toml).
 # `default-features = false` drops the numpy/either integrations this crate

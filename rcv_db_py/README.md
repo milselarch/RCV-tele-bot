@@ -43,13 +43,20 @@ needs the opposite, which is why it lives behind its own flag (see §2).
 type checkers see the real signatures instead of `Any`:
 
 ```python
-poll = db.polls_get(1)      # revealed as rcv_db_py.Poll
-poll.desc                   # str
-db.polls_get_or_none(1)     # Poll | None
-db.poll_voters_with_users(1)  # list[VoterWithUser]
+h = db.Db()                        # the handle the functions live on
+poll = h.polls_get(1)              # revealed as rcv_db_py.Poll
+poll.desc                         # str
+h.polls_get_or_none(1)            # Poll | None
+h.poll_voters_with_users(1)       # list[VoterWithUser]
+h.polls_update(1, db.PollUpdate(max_voters=5))   # typed changeset
 ```
 
-Regenerate it after touching any `#[pyfunction]`, `#[pyclass]`, exception or
+The functions are `#[staticmethod]`s on a `#[pyclass]` handle rather than
+module-level functions, because a module object has no *nameable* type: only a
+class can be used in an annotation, and that is what makes `type: ignore`-free
+call sites possible (`database/backend.py` does exactly that).
+
+Regenerate it after touching any `#[staticmethod]`, `#[pyclass]`, exception or
 row field:
 
 ```sh
@@ -74,9 +81,10 @@ per-column type checks still live in the api dataclasses.
 ```python
 import rcv_db_py as db
 
-db.init_pool("mysql://rcv_user:pw@127.0.0.1:3306/rcv_bot", max_size=10)
-assert db.is_pool_initialised()
-db.pool_state()          # {'connections': 10, 'idle_connections': 9}
+h = db.Db()
+h.init_pool("mysql://rcv_user:pw@127.0.0.1:3306/rcv_bot", max_size=10)
+assert h.is_pool_initialised()
+h.pool_state()           # {'connections': 10, 'idle_connections': 9}
 ```
 
 `init_pool` is process-wide and idempotent-once (a second call raises
@@ -106,13 +114,15 @@ kill into an invisible reconnect instead of `server has gone away`.
   `get_or_create`.
 * **Timestamps** are naive `datetime.datetime` in UTC (the process and the
   database must both run `TZ=UTC`; the 2-hour context-pruning cutoff depends
-  on it). Use `db.now()` for "the application's current time" so python and
+  on it). Use `h.now()` for "the application's current time" so python and
   rust agree.
-* **Update functions take keyword arguments.** Absent = leave the column
-  untouched. On nullable columns an explicit `None` means *set NULL*
+* **Partial updates are explicit.** `polls_update(poll_id, PollUpdate(...))`
+  takes a typed changeset whose fields default to "leave this column alone";
+  `users_update(id, **kwargs)` still takes keyword arguments. On nullable
+  columns an explicit `None` means *set NULL*
   (`users_update(id, deleted_at=None)`); on non-nullable columns `None` means
-  leave unchanged. Unknown keywords raise `TypeError` instead of silently
-  doing nothing.
+  leave unchanged. Unknown names raise `TypeError` instead of silently doing
+  nothing.
 * Every function releases the GIL, but it is still **blocking**: call it from
   `asyncio.to_thread` in async code (see §7).
 
@@ -295,16 +305,18 @@ The module is synchronous. Wrap it once, at the edge:
 import asyncio, functools
 import rcv_db_py as db
 
+h = db.Db()
+
 def aio(fn, *args, **kwargs):
     """Run a blocking db call on the default executor."""
     return asyncio.to_thread(functools.partial(fn, *args, **kwargs))
 
 async def show_poll(poll_id: int) -> str:
-    meta = await aio(db.polls_read_poll_metadata, poll_id)
+    meta = await aio(h.polls_read_poll_metadata, poll_id)
     return f"{meta.question}: {meta.num_active_voters} voters open"
 ```
 
-Do **not** call `db.*` directly inside `async def` — a 5 ms query on the loop
+Do **not** call `h.*` directly inside `async def` — a 5 ms query on the loop
 thread stalls every other handler. Size the executor to the pool's
 `max_size` so a task cannot sit on a connection it cannot get.
 

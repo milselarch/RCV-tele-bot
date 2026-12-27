@@ -57,7 +57,7 @@ def poll_option_get(option_id: int) -> PollOptionRow:
     rust = backend.rust()
     try:
         return PollOptionRow.from_row(rust.poll_option_get(option_id))
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(option_id) from e
 
 

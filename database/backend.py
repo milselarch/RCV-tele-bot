@@ -10,10 +10,17 @@ The connection pool is process-wide and created once by `init()` (usually via
 `database.schema.initialize_db` at startup):
 
 * `init(url, max_size)` - build the `r2d2` pool; idempotent.
-* `rust()` - the extension module, for `database/api/*` only.
+* `rust()` - the extension's `Db` handle, for `database/api/*` only.
+* `NotFound` / `VoterLimitReached` / ... - the bridge's exception classes, so
+  call sites write `except backend.NotFound` rather than reaching for the
+  module themselves.
 * `now()` - the crate clock (UTC), so cutoffs compare against stored values.
 * `aio(fn, ...)` - run a blocking query without stalling the asyncio loop.
 * `execute_batch(sql)` - schema bootstrap / test fixtures only.
+
+The extension is imported eagerly, and its functions are reached through the
+`Db` handle rather than the module: a module object has no nameable type, so
+`rust()` would degrade to `Any` and mypy would stop checking ~85 call sites.
 
 See ``docs/rcv_db_port_plan.md``.
 """
@@ -24,28 +31,63 @@ import asyncio
 import datetime
 import functools
 import os
+from typing import Optional
+
+# Re-exported for the api layer, which catches them: these have to be real
+# objects at runtime, not just a `TYPE_CHECKING` facade.
+from rcv_db_py import (
+    ConnectionError,
+    DatabaseError,
+    Db,
+    InternalError,
+    NotFound,
+    # The typed changeset `polls_update` takes; re-exported so the api layer
+    # never imports the extension module directly.
+    PollUpdate,
+    PoolError,
+    RcvDbError,
+    VoterLimitReached,
+)
+
+__all__ = [
+    "ConnectionError",
+    "DatabaseError",
+    "Db",
+    "InternalError",
+    "NotFound",
+    "PollUpdate",
+    "PoolError",
+    "RcvDbError",
+    "VoterLimitReached",
+    "aio",
+    "execute_batch",
+    "init",
+    "now",
+    "rust",
+]
 
 DEFAULT_POOL_SIZE = 10
 
-_rust_module = None
+_bridge: Optional[Db] = None
 
 
-def _import():
-    global _rust_module
-    if _rust_module is None:
-        import rcv_db_py
+def _handle() -> Db:
+    """
+    The bridge handle: a stateless namespace, created once per process.
+    """
+    global _bridge
+    if _bridge is None:
+        _bridge = Db()
+    return _bridge
 
-        _rust_module = rcv_db_py
-    return _rust_module
 
-
-def init(url: str | None = None, max_size: int | None = None):
+def init(url: str | None = None, max_size: int | None = None) -> Db:
     """
     Initialise the rust connection pool (process-wide, idempotent).
     """
-    module = _import()
-    if module.is_pool_initialised():
-        return module
+    handle = _handle()
+    if handle.is_pool_initialised():
+        return handle
     url = url or os.environ.get("RCV_DB_URL") or os.environ.get("DATABASE_URL")
     if not url:
         raise RuntimeError(
@@ -55,21 +97,25 @@ def init(url: str | None = None, max_size: int | None = None):
     size = max_size or int(
         os.environ.get("RCV_DB_POOL_SIZE") or DEFAULT_POOL_SIZE
     )
-    module.init_pool(url, max_size=size)
-    return module
+    handle.init_pool(url, max_size=size)
+    return handle
 
 
-def rust():
+def rust() -> Db:
     """
     The rust bridge, which must already have an initialised pool.
+
+    The functions are methods on the `Db` handle rather than attributes of the
+    extension module because a module object has no nameable type: annotating
+    this return value is what keeps every `database/api/*` call site checked.
     """
-    module = _import()
-    if not module.is_pool_initialised():
+    handle = _handle()
+    if not handle.is_pool_initialised():
         raise RuntimeError(
             "rcv_db_py pool is not initialised; call database.initialize_db() "
             "at startup"
         )
-    return module
+    return handle
 
 
 def now() -> datetime.datetime:

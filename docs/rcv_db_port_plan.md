@@ -18,18 +18,20 @@ python call site
       |  database.api.<submodule>.<function>(...)
       v
 database/api/*.py  ---->  database.backend (pool, clock, execute_batch)
-      |
+      |  backend.rust() -> Db handle (staticmethods, typed by rcv_db_py.pyi)
       v
 rcv_db_py (pyo3 bindings)  ---->  rcv_db (diesel)
 ```
 
 * `database/api/` - one module per table group (`users`, `polls`, `options`,
   `voters`, `vote_rows`, `winners`, `whitelists`, `payments`, `contexts`,
-  `misc`). Each function calls a named `rcv_db_py` function and converts the
-  returned rows into lightweight dataclasses; the api layer is the **only**
-  place that knows the bridge exists.
+  `misc`). Each function calls a named method on the bridge's `Db` handle and
+  converts the returned rows into lightweight dataclasses; the api layer is the
+  **only** place that knows the bridge exists.
 * `database/backend.py` - the process-wide `r2d2` pool (`init` / `rust`), the
   crate clock (`now`) and `execute_batch` (schema bootstrap + test fixtures).
+  It also re-exports the bridge's exception classes, so `database/api/*` writes
+  `except backend.NotFound` and never imports the extension itself.
 * `database/schema.py` + `database/schema.sql` - schema bootstrap and
   DSN building.
 * `rcv_db_py` - thin pyo3 wrapper: borrows a pooled connection per call,

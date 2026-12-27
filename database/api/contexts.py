@@ -144,7 +144,7 @@ def callback_context_get(
         return _callback_row(
             rust.callback_context_get(user_id, chat_id, str(context_type))
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -159,7 +159,7 @@ def callback_context_get_for_chat(
         return _callback_row(
             rust.callback_context_get_for_chat(user_id, chat_id)
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -217,7 +217,7 @@ def message_context_get(
         return _message_row(
             rust.message_context_get(user_id, message_id, str(context_type))
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -232,7 +232,7 @@ def message_context_get_for_message(
         return _message_row(
             rust.message_context_get_for_message(user_id, message_id)
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 

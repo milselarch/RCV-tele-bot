@@ -101,8 +101,8 @@ Loose types are a bug waiting to happen; the data layer is typed end to end.
   adapter), then keep the field strictly typed:
   `context_type: ChatContextStateTypes`, not `context_type: str`.
 * Name reusable unions with a `TypeAlias` (`ContextType`).
-* Constrain "one of these strings" arguments with `Literal`
-  (`WriteFnName = Literal["polls_update", ...]`).
+* Constrain "one of these strings" arguments with `Literal` (or an `Enum` when
+  the value is also stored or round-tripped).
 * When a value genuinely cannot be represented (e.g. a stored enum this
   version does not know), raise a typed error that carries enough context to
   recover (`UnknownContextType(ValueError)` with `context_id` / `raw_type`)
@@ -130,6 +130,20 @@ what raises, which transaction something belongs to).
 
 ## Data-layer rules
 
+* **Never reach into the bridge with `getattr`.** Write the call out
+  (`rust.polls_set_closed(poll_id, closed)`). A `getattr(rust, "name")` string
+  turns a Rust rename into a runtime `AttributeError`, hides the call from a
+  grep for the function name, and defeats the stub. Duplicating two lines of
+  `except backend.NotFound` is cheaper than a dispatch layer.
+* **Bridge calls are type-checked, and that rests on two things:** the
+  functions live on the `Db` handle (a `#[pyclass]`, not module-level
+  functions) so `backend.rust()` can be annotated `-> Db`, and the api layer
+  takes typed objects (`PollUpdate`) rather than `**kwargs` wherever the
+  column names matter. Losing either one silently turns mypy back into a
+  no-op — a module object or `**kwargs` has no nameable type.
+* **`database/backend.py` re-exports the bridge's classes** (`Db`,
+  `NotFound`, `PollUpdate`, ...) so that `database/api/*` never imports
+  `rcv_db_py` itself and the pool guard stays in one place.
 * **Bot code never touches the DB.** Handlers, `bot.py`, `poll_service.py`
   call `database.api.*`; only `database/api/*` calls `backend.rust()`.
 * **`backend.execute_batch` is for schema bootstrap and test fixtures.** A
@@ -160,10 +174,13 @@ what raises, which transaction something belongs to).
 * `rcv_db` owns the SQL; `rcv_db_py` only marshals. No query building in the
   bridge, no python-side SQL strings.
 * Every bridge function is a named function with a doc comment explaining the
-  python method it replaces and any semantic subtlety.
-* Add `#[gen_stub_pyfunction]` / `#[gen_stub_pyclass]` /
-  `#[gen_stub_pymethods]` next to `#[pyfunction]` / `#[pyclass]` /
-  `#[pymethods]` — without them the type stubs silently lose the item.
+  python method it replaces and any semantic subtlety. They are
+  `#[staticmethod]`s on the `Db` pyclass (`src/lib.rs`), one `impl Db` block
+  per `api/*.rs` module (that needs `pyo3/multiple-pymethods`), **not**
+  module-level `#[pyfunction]`s: a python module object has no nameable type,
+  so a typed `backend.rust()` is what keeps every call site checked.
+* Add `#[gen_stub_pymethods]` / `#[gen_stub_pyclass]` next to `#[pymethods]` /
+  `#[pyclass]` — without them the type stubs silently lose the item.
 * `cargo build --release` builds the extension (`extension-module` is a default
   feature). The stub generator is behind `--features stub-gen` and needs
   `--no-default-features`, because a binary cannot link against an

@@ -60,7 +60,7 @@ def chat_whitelist_get(poll_id: int, chat_id: int):
     rust = backend.rust()
     try:
         return rust.chat_whitelist_get(poll_id, chat_id)
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 
@@ -118,7 +118,7 @@ def username_whitelist_get(
         return UsernameWhitelistRow.from_row(
             rust.username_whitelist_get(poll_id, username)
         )
-    except rust.NotFound:
+    except backend.NotFound:
         return None
 
 

@@ -13,7 +13,7 @@ voter's preference list to arrive contiguously.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import List, Sequence
+from typing import List, Optional, Sequence, TypeAlias
 
 from database import backend
 
@@ -43,6 +43,11 @@ class VoteRankingRow(object):
         )
 
 
+#: One ranking as the bridge takes it: `(option_id, special_value, ranking)`,
+#: where exactly one of the first two is set.
+VoteRankingInput: TypeAlias = tuple[Optional[int], Optional[int], int]
+
+
 def vote_rankings_for_poll(poll_id: int) -> List[VoteRankingRow]:
     """
     All rankings for a poll, ordered `(poll_voter_id, ranking)`.
@@ -64,7 +69,7 @@ def vote_rankings_clear(poll_voter_id: int) -> int:
 
 
 def vote_rankings_replace(
-    poll_voter_id: int, rows: Sequence[Sequence]
+    poll_voter_id: int, rows: Sequence[VoteRankingInput]
 ) -> int:
     """
     Clear then insert one voter's rankings, atomically.
@@ -73,7 +78,7 @@ def vote_rankings_replace(
 
 
 def vote_cast(
-    poll_id: int, poll_voter_id: int, rows: Sequence[Sequence]
+    poll_id: int, poll_voter_id: int, rows: Sequence[VoteRankingInput]
 ) -> bool:
     """
     The whole vote-cast transaction; returns `is_first_vote`.

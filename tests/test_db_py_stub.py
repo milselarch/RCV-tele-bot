@@ -4,9 +4,9 @@ The extension module and its generated type stubs must stay in sync.
 `rcv_db_py.pyi` is produced by `pyo3-stub-gen` from the `#[gen_stub_*]`
 annotations in `rcv_db_py/src` (see `rcv_db_py/src/bin/stub_gen.rs`). Nothing
 enforces that at build time, so this test compares the stub against the
-compiled module: it fails when a `#[pyfunction]`, a `#[pyclass]`, a member or an
-exception base is added/renamed without regenerating the stub (or when the stub
-is regenerated but the annotation is missing).
+compiled module: it fails when a `#[staticmethod]`, a `#[pyclass]`, a member or
+an exception base is added/renamed without regenerating the stub (or when the
+stub is regenerated but the annotation is missing).
 """
 
 from __future__ import annotations
@@ -63,8 +63,8 @@ def test_stub_functions_match_the_module():
     missing = runtime_functions - stub_functions
     stale = stub_functions - runtime_functions
     assert not missing, (
-        "these functions exist at runtime but not in rcv_db_py.pyi (missing "
-        f"a #[gen_stub_pyfunction]?): {sorted(missing)}"
+        "these module-level functions exist at runtime but not in "
+        f"rcv_db_py.pyi: {sorted(missing)}"
     )
     assert not stale, (
         f"these functions are in rcv_db_py.pyi but no longer exist: "
@@ -119,9 +119,11 @@ def test_stub_members_match_each_class():
             member for member in dir(cls) if not member.startswith("_")
         }
         # dunders the stub lists explicitly (they are part of `dir`, but the
-        # filter above hides them)
+        # filter above hides them); `#[new]` lands in `cls.__dict__` too
         runtime_members |= {
-            member for member in ("__eq__", "__repr__") if member in cls.__dict__
+            member
+            for member in ("__eq__", "__new__", "__repr__")
+            if member in cls.__dict__
         }
         assert stub_members == runtime_members, (
             f"{name}: runtime only {sorted(runtime_members - stub_members)}, "

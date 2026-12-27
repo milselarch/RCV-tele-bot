@@ -92,7 +92,7 @@ def user_get_by_tele_id(tele_id: int) -> UserRow:
     rust = backend.rust()
     try:
         return _row(rust.users_get_by_tele_id(tele_id))
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(tele_id) from e
 
 
@@ -115,7 +115,7 @@ def user_get_by_id(user_id: int) -> UserRow:
     rust = backend.rust()
     try:
         return _row(rust.users_get_by_id(user_id))
-    except rust.NotFound as e:
+    except backend.NotFound as e:
         raise DoesNotExist(user_id) from e
 
 

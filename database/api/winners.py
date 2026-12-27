@@ -55,7 +55,7 @@ def poll_winner_read_id(
     rust = backend.rust()
     try:
         return Ok(rust.poll_winner_read_id(poll_id))
-    except rust.NotFound:
+    except backend.NotFound:
         return Err(DoesNotExist(poll_id))
 
 
