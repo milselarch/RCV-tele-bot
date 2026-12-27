@@ -36,20 +36,23 @@ from typing import Optional
 # Re-exported for the api layer, which catches them: these have to be real
 # objects at runtime, not just a `TYPE_CHECKING` facade.
 from rcv_db_py import (
+    Clear,
     ConnectionError,
     DatabaseError,
     Db,
     InternalError,
     NotFound,
-    # The typed changeset `polls_update` takes; re-exported so the api layer
-    # never imports the extension module directly.
+    # The typed changesets `polls_update` / `users_update` take; re-exported so
+    # the api layer never imports the extension module directly.
     PollUpdate,
     PoolError,
     RcvDbError,
+    UserUpdate,
     VoterLimitReached,
 )
 
 __all__ = [
+    "Clear",
     "ConnectionError",
     "DatabaseError",
     "Db",
@@ -58,6 +61,7 @@ __all__ = [
     "PollUpdate",
     "PoolError",
     "RcvDbError",
+    "UserUpdate",
     "VoterLimitReached",
     "aio",
     "execute_batch",

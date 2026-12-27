@@ -72,9 +72,11 @@ The stub file name and location come from `rcv_db_py/pyproject.toml`
 not maturin; the file only configures the generator). `tests/test_db_py_stub.py`
 fails if the stub and the compiled module drift apart.
 
-Known limitation of the generator: `**kwargs` functions (`polls_update`,
-`users_update`, `payment_update`) are emitted without a value type, so the
-per-column type checks still live in the api dataclasses.
+The update functions take typed changeset objects (`PollUpdate`, `UserUpdate`)
+rather than `**kwargs`, precisely so the stub can spell out the column names:
+`poll_update`/`user_update` in the api layer then get a typo caught by mypy
+instead of by a runtime check. `payment_update` is the one remaining `**kwargs`
+function, so it is the one that is still emitted without a value type.
 
 ## 3. Startup
 
@@ -117,12 +119,11 @@ kill into an invisible reconnect instead of `server has gone away`.
   on it). Use `h.now()` for "the application's current time" so python and
   rust agree.
 * **Partial updates are explicit.** `polls_update(poll_id, PollUpdate(...))`
-  takes a typed changeset whose fields default to "leave this column alone";
-  `users_update(id, **kwargs)` still takes keyword arguments. On nullable
-  columns an explicit `None` means *set NULL*
-  (`users_update(id, deleted_at=None)`); on non-nullable columns `None` means
-  leave unchanged. Unknown names raise `TypeError` instead of silently doing
-  nothing.
+  and `users_update(id, UserUpdate(...))` take typed changesets whose fields
+  default to "leave this column alone" — `None` included, on every column.
+  Setting a nullable column to SQL `NULL` needs the marker:
+  `users_update(1, UserUpdate(deleted_at=Clear()))`. Unknown field names raise
+  `TypeError` instead of silently doing nothing.
 * Every function releases the GIL, but it is still **blocking**: call it from
   `asyncio.to_thread` in async code (see §7).
 
@@ -177,7 +178,7 @@ except rust.NotFound as e:
 | `users_get_or_create_by_tele_id(tele_id) -> (User, created)` | atomic: `INSERT IGNORE` + re-select |
 | `users_upsert_username(tele_id, username) -> User` | atomic `ON DUPLICATE KEY UPDATE username` |
 | `users_select_by_username(username) -> [User]` | username is **not** unique |
-| `users_update(user_id, **kw) -> User` | `username`, `credits`, `subscription_tier`, `deleted_at` |
+| `users_update(user_id, UserUpdate(...)) -> User` | `username`, `credits`, `subscription_tier`, `deleted_at`; `Clear()` for `NULL` |
 | `users_delete_account(tele_id)` | one transaction: polls, registrations, counters, user |
 | `users_prune_deleted_users() -> [User]` | soft-deleted > `DELETE_USERS_BACKLOG` (28d) |
 | `users_batch_insert([(tele_id, username)])` | `INSERT IGNORE`, like `Users.batch_insert` |

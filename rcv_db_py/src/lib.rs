@@ -128,12 +128,37 @@ where
     })
 }
 
+/// Marker: set a nullable column to SQL `NULL`.
+///
+/// In an update object, omitting a field *or* passing `None` means "leave this
+/// column alone", so clearing one needs a value no caller can pass by accident:
+/// `users_update(1, UserUpdate(deleted_at=Clear()))`. Being a `Clear()` rather
+/// than a `None` also keeps the stub typed — `Optional[datetime] | Clear`.
+#[gen_stub_pyclass]
+#[pyclass(module = "rcv_db_py", frozen)]
+pub struct Clear;
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl Clear {
+    #[new]
+    fn new() -> Self {
+        Clear
+    }
+
+    fn __repr__(&self) -> &'static str {
+        "Clear()"
+    }
+}
+
 // --- kwargs helpers --------------------------------------------------------
 //
-// `None` in the update structs means "leave this column alone", so a python
-// `None` argument cannot be conflated with "not passed". These helpers keep
-// the two apart: absent = skip, explicit `None` = set `NULL` (only where the
-// column is nullable).
+// Still used by the updates that keep a `**kwargs` signature
+// (`payment_update`): `None` there means "leave this column alone", so a python
+// `None` argument cannot be conflated with "not passed". These helpers keep the
+// two apart: absent = skip, explicit `None` = set `NULL` (only where the column
+// is nullable). `UserUpdate`/`PollUpdate` are typed objects and use `tri`
+// instead.
 
 /// Absent or `None` -> `None`; a value -> `Some(value)`.
 pub(crate) fn get_opt<'py, T: FromPyObject<'py>>(
@@ -169,6 +194,48 @@ pub(crate) fn get_tri<'py, T: FromPyObject<'py>>(
     }
 }
 
+/// A nullable column in a typed update: a value, or [`Clear`] for SQL `NULL`.
+///
+/// Wrapped in `Option` by the caller, where `None` means "leave the column
+/// alone". `FromPyObject`/`PyStubType` are implemented so the stub spells the
+/// real union (`typing.Optional[typing.Union[datetime.datetime, Clear]]`)
+/// instead of degrading to `typing.Any`.
+pub(crate) enum Clearable<T> {
+    Value(T),
+    Null,
+}
+
+impl<'py, T: FromPyObject<'py>> FromPyObject<'py> for Clearable<T> {
+    fn extract_bound(ob: &Bound<'py, PyAny>) -> PyResult<Self> {
+        if ob.is_instance_of::<Clear>() {
+            return Ok(Clearable::Null);
+        }
+        Ok(Clearable::Value(ob.extract::<T>()?))
+    }
+}
+
+impl<T: pyo3_stub_gen::PyStubType> pyo3_stub_gen::PyStubType for Clearable<T> {
+    fn type_input() -> pyo3_stub_gen::TypeInfo {
+        pyo3_stub_gen::TypeInfo::with_module(
+            &format!("typing.Union[{}, Clear]", T::type_input()),
+            "typing".into(),
+        )
+    }
+
+    // never an output type (only ever an argument), but the trait wants it
+    fn type_output() -> pyo3_stub_gen::TypeInfo {
+        Self::type_input()
+    }
+}
+
+/// `None` -> leave alone; `Clear()` -> set `NULL`; a value -> set it.
+pub(crate) fn changeset<T>(value: Option<Clearable<T>>) -> Option<Option<T>> {
+    value.map(|field| match field {
+        Clearable::Value(v) => Some(v),
+        Clearable::Null => None,
+    })
+}
+
 /// Reject unknown keyword arguments so typos cannot silently no-op.
 pub(crate) fn check_keys(
     kwargs: Option<&Bound<'_, PyDict>>,
@@ -200,7 +267,9 @@ fn rcv_db_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("VoterLimitReached", m.py().get_type::<VoterLimitReached>())?;
 
     m.add_class::<Db>()?;
+    m.add_class::<Clear>()?;
     m.add_class::<api::polls::PollUpdate>()?;
+    m.add_class::<api::users::UserUpdate>()?;
     api::rows::register(m)?;
     Ok(())
 }

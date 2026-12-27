@@ -45,6 +45,18 @@ class ChatWhitelist:
         Equality with any object: `False` for a different type.
         """
 
+class Clear:
+    r"""
+    Marker: set a nullable column to SQL `NULL`.
+    
+    In an update object, omitting a field *or* passing `None` means "leave this
+    column alone", so clearing one needs a value no caller can pass by accident:
+    `users_update(1, UserUpdate(deleted_at=Clear()))`. Being a `Clear()` rather
+    than a `None` also keeps the stub typed — `Optional[datetime] | Clear`.
+    """
+    def __new__(cls) -> Clear: ...
+    def __repr__(self) -> builtins.str: ...
+
 class ConnectionError(RcvDbError):
     r"""
     The database server could not be reached (retryable).
@@ -196,10 +208,12 @@ class Db:
         All users with this username (the column is not unique by design).
         """
     @staticmethod
-    def users_update(user_id:builtins.int, **kwargs) -> User:
+    def users_update(user_id:builtins.int, update:UserUpdate) -> User:
         r"""
-        Partial update. Each kwarg is optional; `None` means "leave unchanged" for
-        non-nullable columns and `deleted_at=None` means "set to NULL".
+        Partial update; an omitted (or `None`) field leaves that column alone.
+        
+        `username` and `deleted_at` are nullable: pass `Clear()` for one of them
+        to set it to SQL `NULL`.
         """
     @staticmethod
     def users_delete_account(tele_id:builtins.int) -> None:
@@ -657,6 +671,16 @@ class User:
         r"""
         python `Users.is_deleted`.
         """
+
+class UserUpdate:
+    r"""
+    Partial update for one user: an omitted or `None` field leaves that column
+    alone, `Clear()` sets a nullable one to SQL `NULL`.
+    
+    A typed argument rather than `**kwargs`, so the stub lists the columns and
+    mypy checks the call sites (`database/api/users.py::user_update`).
+    """
+    def __new__(cls, username:typing.Optional[typing.Union[builtins.str, Clear]]=None, credits:typing.Optional[builtins.int]=None, subscription_tier:typing.Optional[builtins.int]=None, deleted_at:typing.Optional[typing.Union[datetime.datetime, Clear]]=None) -> UserUpdate: ...
 
 class UsernameWhitelist:
     r"""

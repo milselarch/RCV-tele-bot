@@ -2,14 +2,50 @@
 
 use pyo3::prelude::*;
 use pyo3_stub_gen::define_stub_info_gatherer;
-use pyo3_stub_gen::derive::gen_stub_pymethods;
-use pyo3::types::PyDict;
+use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
-use rcv_db::models::{NewUser, UserUpdate};
+use chrono::NaiveDateTime;
+
+use rcv_db::models::{NewUser, UserUpdate as UserUpdateFields};
 use rcv_db::users;
 
 use crate::rows::User;
-use crate::{Db, check_keys, get_opt, get_tri, with_conn};
+use crate::{changeset, with_conn, Clearable, Db};
+
+/// Partial update for one user: an omitted or `None` field leaves that column
+/// alone, `Clear()` sets a nullable one to SQL `NULL`.
+///
+/// A typed argument rather than `**kwargs`, so the stub lists the columns and
+/// mypy checks the call sites (`database/api/users.py::user_update`).
+#[gen_stub_pyclass]
+#[pyclass(module = "rcv_db_py", frozen)]
+#[derive(Clone)]
+pub struct UserUpdate {
+    username: Option<Option<String>>,
+    credits: Option<i32>,
+    subscription_tier: Option<i32>,
+    deleted_at: Option<Option<NaiveDateTime>>,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl UserUpdate {
+    #[new]
+    #[pyo3(signature = (username=None, credits=None, subscription_tier=None, deleted_at=None))]
+    fn new(
+        username: Option<Clearable<String>>,
+        credits: Option<i32>,
+        subscription_tier: Option<i32>,
+        deleted_at: Option<Clearable<NaiveDateTime>>,
+    ) -> Self {
+        UserUpdate {
+            username: changeset(username),
+            credits,
+            subscription_tier,
+            deleted_at: changeset(deleted_at),
+        }
+    }
+}
 
 #[gen_stub_pymethods]
 #[pymethods]
@@ -78,26 +114,26 @@ impl Db {
             .map(|rows| rows.iter().map(User::from).collect())
     }
 
-    /// Partial update. Each kwarg is optional; `None` means "leave unchanged" for
-    /// non-nullable columns and `deleted_at=None` means "set to NULL".
+    /// Partial update; an omitted (or `None`) field leaves that column alone.
+    ///
+    /// `username` and `deleted_at` are nullable: pass `Clear()` for one of them
+    /// to set it to SQL `NULL`.
     #[staticmethod]
-    #[pyo3(signature = (user_id, **kwargs))]
     pub fn users_update(
         py: Python<'_>,
         user_id: i64,
-        kwargs: Option<&Bound<'_, PyDict>>,
+        update: UserUpdate,
     ) -> PyResult<User> {
-        check_keys(
-            kwargs,
-            &["username", "credits", "subscription_tier", "deleted_at"],
-        )?;
-        let update = UserUpdate {
-            username: get_tri(kwargs, "username")?,
-            credits: get_opt(kwargs, "credits")?,
-            subscription_tier: get_opt(kwargs, "subscription_tier")?,
-            deleted_at: get_tri(kwargs, "deleted_at")?,
+        // `users::update` answers an all-`None` changeset as a read, so no
+        // "did the caller actually change anything" check is needed here.
+        let fields = UserUpdateFields {
+            username: update.username,
+            credits: update.credits,
+            subscription_tier: update.subscription_tier,
+            deleted_at: update.deleted_at,
         };
-        with_conn(py, move |c| users::update(c, user_id, &update)).map(|u| User::from(&u))
+        with_conn(py, move |c| users::update(c, user_id, &fields))
+            .map(|u| User::from(&u))
     }
 
     /// Delete the account and its polls atomically (see `users::delete_account`).

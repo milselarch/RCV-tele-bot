@@ -135,12 +135,15 @@ what raises, which transaction something belongs to).
   turns a Rust rename into a runtime `AttributeError`, hides the call from a
   grep for the function name, and defeats the stub. Duplicating two lines of
   `except backend.NotFound` is cheaper than a dispatch layer.
-* **Bridge calls are type-checked, and that rests on two things:** the
+* **Bridge calls are type-checked, and that rests on three things:** the
   functions live on the `Db` handle (a `#[pyclass]`, not module-level
-  functions) so `backend.rust()` can be annotated `-> Db`, and the api layer
-  takes typed objects (`PollUpdate`) rather than `**kwargs` wherever the
-  column names matter. Losing either one silently turns mypy back into a
-  no-op — a module object or `**kwargs` has no nameable type.
+  functions) so `backend.rust()` can be annotated `-> Db`; update functions
+  take typed changesets (`PollUpdate`, `UserUpdate`) rather than `**kwargs`,
+  so the stub lists the column names; and a nullable column is set to `NULL`
+  with the explicit `Clear()` marker, never with `None` (which means "leave
+  alone", like an omitted field). Losing any one of them silently turns mypy
+  back into a no-op — a module object, `**kwargs` or `Optional[Any]` has no
+  nameable type.
 * **`database/backend.py` re-exports the bridge's classes** (`Db`,
   `NotFound`, `PollUpdate`, ...) so that `database/api/*` never imports
   `rcv_db_py` itself and the pool guard stays in one place.

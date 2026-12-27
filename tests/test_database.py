@@ -576,6 +576,17 @@ def test_user_update_is_partial():
     assert again.username == "alicia"
     assert again.subscription_tier == 2
 
+    # `None` (and an omitted column) means "leave it alone", so clearing a
+    # nullable column needs the explicit marker
+    stamp = backend.now()
+    soft = users.user_update(row.id, deleted_at=stamp)
+    assert soft.deleted_at == stamp
+    assert users.user_update(row.id, deleted_at=None).deleted_at == stamp
+    cleared = users.user_update(row.id, deleted_at=users.CLEAR)
+    assert cleared.deleted_at is None
+    assert cleared.username == "alicia"
+    assert users.user_update(row.id, username=users.CLEAR).username is None
+
     with pytest.raises((TypeError, ValueError)):
         users.user_update(row.id, nope="x")
 

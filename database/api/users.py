@@ -206,14 +206,38 @@ def user_upsert_username(tele_id: int, username: str) -> UserRow:
     return _row(backend.rust().users_upsert_username(tele_id, username))
 
 
-def user_update(user_id: int, **fields) -> UserRow:
-    """
-    Partial update: only the supplied columns are written.
+#: Set a nullable column to SQL `NULL` (`user_update(id, deleted_at=CLEAR)`).
+#: `None`, or leaving the argument out, means "don't touch this column".
+CLEAR = backend.Clear()
 
-    `deleted_at` uses the double-`None` convention: omitted = leave alone,
-    `None` = clear the column, a datetime = set it.
+
+def user_update(
+    user_id: int,
+    *,
+    username: Optional[str] | backend.Clear = None,
+    credits: Optional[int] = None,
+    subscription_tier: Optional[int] = None,
+    deleted_at: Optional[datetime] | backend.Clear = None,
+) -> UserRow:
     """
-    return _row(backend.rust().users_update(user_id, **fields))
+    Partial update: `None` leaves that column alone.
+
+    `username` and `deleted_at` are nullable; pass `CLEAR` to set one to SQL
+    `NULL` (`user_update(id, deleted_at=CLEAR)`). The columns are spelled out,
+    and the bridge's `backend.UserUpdate` is generated with the same names, so
+    a typo is a type error rather than a silent no-op.
+    """
+    return _row(
+        backend.rust().users_update(
+            user_id,
+            backend.UserUpdate(
+                username=username,
+                credits=credits,
+                subscription_tier=subscription_tier,
+                deleted_at=deleted_at,
+            ),
+        )
+    )
 
 
 def user_set_username(user_id: int, username: str) -> UserRow:

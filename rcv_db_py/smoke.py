@@ -54,16 +54,20 @@ def main() -> None:
 
     user = h.users_upsert_username(TELE_ID, "alice")
     assert user.username == "alice", user
-    user = h.users_update(user.id, credits=5, username="alice2")
+    user = h.users_update(user.id, db.UserUpdate(credits=5, username="alice2"))
     assert (user.credits, user.username) == (5, "alice2"), user
 
-    user = h.users_update(user.id, deleted_at=dt.datetime(2020, 1, 1))
+    user = h.users_update(
+        user.id, db.UserUpdate(deleted_at=dt.datetime(2020, 1, 1))
+    )
     assert user.is_deleted()
-    user = h.users_update(user.id, deleted_at=None)
-    assert not user.is_deleted(), "explicit None must clear a nullable column"
+    user = h.users_update(user.id, db.UserUpdate(deleted_at=None))
+    assert user.is_deleted(), "None must leave a nullable column alone"
+    user = h.users_update(user.id, db.UserUpdate(deleted_at=db.Clear()))
+    assert not user.is_deleted(), "Clear() must set a nullable column to NULL"
 
     try:
-        h.users_update(user.id, nope=1)
+        h.users_update(user.id, db.UserUpdate(nope=1))
     except TypeError as e:
         assert "nope" in str(e)
     else:
