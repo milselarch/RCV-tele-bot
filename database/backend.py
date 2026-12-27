@@ -42,8 +42,9 @@ from rcv_db_py import (
     Db,
     InternalError,
     NotFound,
-    # The typed changesets `polls_update` / `users_update` take; re-exported so
-    # the api layer never imports the extension module directly.
+    # The typed changesets the update functions take; re-exported so the api
+    # layer never imports the extension module directly.
+    PaymentUpdate,
     PollUpdate,
     PoolError,
     RcvDbError,
@@ -52,12 +53,14 @@ from rcv_db_py import (
 )
 
 __all__ = [
+    "CLEAR",
     "Clear",
     "ConnectionError",
     "DatabaseError",
     "Db",
     "InternalError",
     "NotFound",
+    "PaymentUpdate",
     "PollUpdate",
     "PoolError",
     "RcvDbError",
@@ -69,6 +72,13 @@ __all__ = [
     "now",
     "rust",
 ]
+
+#: The canonical "set this nullable column to SQL NULL" marker.
+#:
+#: `None` means "leave the column alone", on every column of every changeset,
+#: so clearing one needs something a caller cannot pass by accident. The api
+#: modules re-export this instance (`database.api.users.CLEAR`).
+CLEAR = Clear()
 
 DEFAULT_POOL_SIZE = 10
 

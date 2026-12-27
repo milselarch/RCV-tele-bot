@@ -1,15 +1,60 @@
 //! Payments and support tickets (`payments.rs` in `rcv_db`).
 
+use chrono::NaiveDateTime;
 use pyo3::prelude::*;
 use pyo3_stub_gen::define_stub_info_gatherer;
-use pyo3_stub_gen::derive::gen_stub_pymethods;
-use pyo3::types::PyDict;
+use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
-use rcv_db::models::{NewPayment, NewSupportTicket, PaymentUpdate};
+use rcv_db::models::{NewPayment, NewSupportTicket, PaymentUpdate as PaymentUpdateFields};
 use rcv_db::payments;
 
 use crate::rows::{Payment, SupportTicket};
-use crate::{Db, check_keys, get_opt, get_tri, with_conn};
+use crate::{changeset, with_conn, Clearable, Db};
+
+/// Partial update for one payment: an omitted or `None` field leaves that
+/// column alone, `Clear()` sets a nullable one to SQL `NULL`.
+///
+/// A typed argument rather than `**kwargs`, so the stub lists the columns and
+/// mypy checks the call sites (`database/api/payments.py::payment_update`).
+#[gen_stub_pyclass]
+#[pyclass(module = "rcv_db_py", frozen)]
+#[derive(Clone)]
+pub struct PaymentUpdate {
+    telegram_payment_charge_id: Option<String>,
+    amount: Option<i32>,
+    paid: Option<bool>,
+    processed: Option<bool>,
+    invoice_payload: Option<String>,
+    refunded_at: Option<Option<NaiveDateTime>>,
+    refund_amount: Option<i32>,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PaymentUpdate {
+    #[new]
+    #[pyo3(signature = (telegram_payment_charge_id=None, amount=None, paid=None, processed=None, invoice_payload=None, refunded_at=None, refund_amount=None))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        telegram_payment_charge_id: Option<String>,
+        amount: Option<i32>,
+        paid: Option<bool>,
+        processed: Option<bool>,
+        invoice_payload: Option<String>,
+        refunded_at: Option<Clearable<NaiveDateTime>>,
+        refund_amount: Option<i32>,
+    ) -> Self {
+        PaymentUpdate {
+            telegram_payment_charge_id,
+            amount,
+            paid,
+            processed,
+            invoice_payload,
+            refunded_at: changeset(refunded_at),
+            refund_amount,
+        }
+    }
+}
 
 #[gen_stub_pymethods]
 #[pymethods]
@@ -47,35 +92,27 @@ impl Db {
             .map(|p| Payment::from(&p))
     }
 
+    /// Partial update; an omitted (or `None`) field leaves that column alone.
+    ///
+    /// `refunded_at` is nullable: pass `Clear()` for it to set SQL `NULL`.
     #[staticmethod]
-    #[pyo3(signature = (payment_id, **kwargs))]
     pub fn payment_update(
         py: Python<'_>,
         payment_id: i32,
-        kwargs: Option<&Bound<'_, PyDict>>,
+        update: PaymentUpdate,
     ) -> PyResult<Payment> {
-        check_keys(
-            kwargs,
-            &[
-                "telegram_payment_charge_id",
-                "amount",
-                "paid",
-                "processed",
-                "invoice_payload",
-                "refunded_at",
-                "refund_amount",
-            ],
-        )?;
-        let update = PaymentUpdate {
-            telegram_payment_charge_id: get_opt(kwargs, "telegram_payment_charge_id")?,
-            amount: get_opt(kwargs, "amount")?,
-            paid: get_opt(kwargs, "paid")?,
-            processed: get_opt(kwargs, "processed")?,
-            invoice_payload: get_opt(kwargs, "invoice_payload")?,
-            refunded_at: get_tri(kwargs, "refunded_at")?,
-            refund_amount: get_opt(kwargs, "refund_amount")?,
+        // `payments::update` answers an all-`None` changeset as a read, so no
+        // "did the caller actually change anything" check is needed here.
+        let fields = PaymentUpdateFields {
+            telegram_payment_charge_id: update.telegram_payment_charge_id,
+            amount: update.amount,
+            paid: update.paid,
+            processed: update.processed,
+            invoice_payload: update.invoice_payload,
+            refunded_at: update.refunded_at,
+            refund_amount: update.refund_amount,
         };
-        with_conn(py, move |c| payments::update(c, payment_id, &update))
+        with_conn(py, move |c| payments::update(c, payment_id, &fields))
             .map(|p| Payment::from(&p))
     }
 

@@ -200,6 +200,26 @@ def test_payment_update_rejects_unknown_field():
         payments.payment_update(receipt.id, nope="x")
 
 
+def test_payment_refunded_at_is_only_cleared_by_the_marker():
+    user_id = _make_user()
+    receipt = payments.payment_create(user_id, 5)
+
+    stamp = backend.now()
+    refunded = payments.payment_update(receipt.id, refunded_at=stamp)
+    assert refunded.refunded_at == stamp
+    # `None` and an omitted column both leave it alone
+    assert payments.payment_update(receipt.id, amount=9).refunded_at == stamp
+    assert payments.payment_update(
+        receipt.id, refunded_at=None
+    ).refunded_at == stamp
+    assert payments.payment_update(
+        receipt.id, amount=9, refunded_at=None
+    ).refunded_at == stamp
+    cleared = payments.payment_update(receipt.id, refunded_at=payments.CLEAR)
+    assert cleared.refunded_at is None
+    assert cleared.amount == 9
+
+
 # ---------------------------------------------------------- support tickets --
 
 def test_support_ticket_roundtrip():

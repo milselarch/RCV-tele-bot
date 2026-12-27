@@ -146,7 +146,10 @@ def main() -> None:
     # --- payments / support ------------------------------------------------
     payment = h.payment_create(user.id, 500, "charge-x", "payload")
     assert (payment.paid, payment.amount) == (False, 500), payment
-    payment = h.payment_update(payment.id, paid=True, amount=500, refund_amount=0)
+    payment = h.payment_update(
+        payment.id,
+        db.PaymentUpdate(paid=True, amount=500, refund_amount=0),
+    )
     assert payment.paid
     assert [p.id for p in h.payment_list_by_user(user.id)] == [payment.id]
 

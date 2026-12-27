@@ -138,7 +138,8 @@ what raises, which transaction something belongs to).
 * **Bridge calls are type-checked, and that rests on three things:** the
   functions live on the `Db` handle (a `#[pyclass]`, not module-level
   functions) so `backend.rust()` can be annotated `-> Db`; update functions
-  take typed changesets (`PollUpdate`, `UserUpdate`) rather than `**kwargs`,
+  take typed changesets (`PollUpdate`, `UserUpdate`, `PaymentUpdate`) rather
+  than `**kwargs`,
   so the stub lists the column names; and a nullable column is set to `NULL`
   with the explicit `Clear()` marker, never with `None` (which means "leave
   alone", like an omitted field). Losing any one of them silently turns mypy

@@ -93,7 +93,12 @@ class Db:
         `Payments.build_from_fields(telegram_payment_charge_id=...).safe_get()`
         """
     @staticmethod
-    def payment_update(payment_id:builtins.int, **kwargs) -> Payment: ...
+    def payment_update(payment_id:builtins.int, update:PaymentUpdate) -> Payment:
+        r"""
+        Partial update; an omitted (or `None`) field leaves that column alone.
+        
+        `refunded_at` is nullable: pass `Clear()` for it to set SQL `NULL`.
+        """
     @staticmethod
     def payment_apply_voter_increase(poll_id:builtins.int, payment_id:builtins.int, voters_increase:builtins.int) -> tuple[builtins.int, builtins.int, Payment]:
         r"""
@@ -482,6 +487,16 @@ class Payment:
         r"""
         Equality with any object: `False` for a different type.
         """
+
+class PaymentUpdate:
+    r"""
+    Partial update for one payment: an omitted or `None` field leaves that
+    column alone, `Clear()` sets a nullable one to SQL `NULL`.
+    
+    A typed argument rather than `**kwargs`, so the stub lists the columns and
+    mypy checks the call sites (`database/api/payments.py::payment_update`).
+    """
+    def __new__(cls, telegram_payment_charge_id:typing.Optional[builtins.str]=None, amount:typing.Optional[builtins.int]=None, paid:typing.Optional[builtins.bool]=None, processed:typing.Optional[builtins.bool]=None, invoice_payload:typing.Optional[builtins.str]=None, refunded_at:typing.Optional[typing.Union[datetime.datetime, Clear]]=None, refund_amount:typing.Optional[builtins.int]=None) -> PaymentUpdate: ...
 
 class Poll:
     r"""

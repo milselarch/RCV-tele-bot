@@ -16,7 +16,6 @@ use std::sync::OnceLock;
 
 use pyo3::exceptions::PyException;
 use pyo3::prelude::*;
-use pyo3::types::PyDict;
 use pyo3_stub_gen::derive::{gen_stub_pyclass, gen_stub_pymethods};
 
 use rcv_db::errors::DbError;
@@ -151,48 +150,10 @@ impl Clear {
     }
 }
 
-// --- kwargs helpers --------------------------------------------------------
+// --- typed-update helpers --------------------------------------------------
 //
-// Still used by the updates that keep a `**kwargs` signature
-// (`payment_update`): `None` there means "leave this column alone", so a python
-// `None` argument cannot be conflated with "not passed". These helpers keep the
-// two apart: absent = skip, explicit `None` = set `NULL` (only where the column
-// is nullable). `UserUpdate`/`PollUpdate` are typed objects and use `tri`
-// instead.
-
-/// Absent or `None` -> `None`; a value -> `Some(value)`.
-pub(crate) fn get_opt<'py, T: FromPyObject<'py>>(
-    kwargs: Option<&Bound<'py, PyDict>>,
-    key: &str,
-) -> PyResult<Option<T>> {
-    match kwargs {
-        Some(d) => match d.get_item(key)? {
-            Some(v) if !v.is_none() => Ok(Some(v.extract::<T>()?)),
-            _ => Ok(None),
-        },
-        None => Ok(None),
-    }
-}
-
-/// Absent -> `None`; `None` -> `Some(None)`; value -> `Some(Some(v))`.
-pub(crate) fn get_tri<'py, T: FromPyObject<'py>>(
-    kwargs: Option<&Bound<'py, PyDict>>,
-    key: &str,
-) -> PyResult<Option<Option<T>>> {
-    match kwargs {
-        Some(d) => match d.get_item(key)? {
-            Some(v) => {
-                if v.is_none() {
-                    Ok(Some(None))
-                } else {
-                    Ok(Some(Some(v.extract::<T>()?)))
-                }
-            }
-            None => Ok(None),
-        },
-        None => Ok(None),
-    }
-}
+// Every update function takes a changeset object (`PollUpdate`, `UserUpdate`,
+// `PaymentUpdate`) instead of `**kwargs`, so the stubs carry the column names.
 
 /// A nullable column in a typed update: a value, or [`Clear`] for SQL `NULL`.
 ///
@@ -236,24 +197,6 @@ pub(crate) fn changeset<T>(value: Option<Clearable<T>>) -> Option<Option<T>> {
     })
 }
 
-/// Reject unknown keyword arguments so typos cannot silently no-op.
-pub(crate) fn check_keys(
-    kwargs: Option<&Bound<'_, PyDict>>,
-    allowed: &[&str],
-) -> PyResult<()> {
-    if let Some(d) = kwargs {
-        for (k, _) in d.iter() {
-            let key: String = k.extract()?;
-            if !allowed.contains(&key.as_str()) {
-                return Err(PyErr::new::<pyo3::exceptions::PyTypeError, _>(format!(
-                    "unexpected keyword argument {key:?} (allowed: {allowed:?})"
-                )));
-            }
-        }
-    }
-    Ok(())
-}
-
 /// Register the extension module.
 #[pymodule]
 fn rcv_db_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -268,6 +211,7 @@ fn rcv_db_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
 
     m.add_class::<Db>()?;
     m.add_class::<Clear>()?;
+    m.add_class::<api::payments::PaymentUpdate>()?;
     m.add_class::<api::polls::PollUpdate>()?;
     m.add_class::<api::users::UserUpdate>()?;
     api::rows::register(m)?;

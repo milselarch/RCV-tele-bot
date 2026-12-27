@@ -145,7 +145,9 @@ resolution + linking.
   around `polls_get`; it only swallows `NotFound`, never `DatabaseError`.
 * **Unknown `**kwargs` raise `TypeError`** rather than silently no-op'ing, so a
   mistyped field name in a ported call site fails loudly instead of quietly
-  not updating a column.
+  not updating a column. *(Since superseded: the update functions take typed
+  changeset objects — `PollUpdate`, `UserUpdate`, `PaymentUpdate` — so the
+  typo is a mypy error before it ever runs.)*
 
 ## 4. Phases
 

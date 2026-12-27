@@ -208,7 +208,7 @@ def user_upsert_username(tele_id: int, username: str) -> UserRow:
 
 #: Set a nullable column to SQL `NULL` (`user_update(id, deleted_at=CLEAR)`).
 #: `None`, or leaving the argument out, means "don't touch this column".
-CLEAR = backend.Clear()
+CLEAR = backend.CLEAR
 
 
 def user_update(

@@ -72,11 +72,11 @@ The stub file name and location come from `rcv_db_py/pyproject.toml`
 not maturin; the file only configures the generator). `tests/test_db_py_stub.py`
 fails if the stub and the compiled module drift apart.
 
-The update functions take typed changeset objects (`PollUpdate`, `UserUpdate`)
-rather than `**kwargs`, precisely so the stub can spell out the column names:
-`poll_update`/`user_update` in the api layer then get a typo caught by mypy
-instead of by a runtime check. `payment_update` is the one remaining `**kwargs`
-function, so it is the one that is still emitted without a value type.
+The update functions take typed changeset objects (`PollUpdate`, `UserUpdate`,
+`PaymentUpdate`) rather than `**kwargs`, precisely so the stub can spell out
+the column names: the api layer's `*_update` functions then get a typo caught
+by mypy instead of by a runtime check. No `**kwargs` is left in the bridge, so
+nothing is emitted as `typing.Any`.
 
 ## 3. Startup
 
@@ -118,8 +118,9 @@ kill into an invisible reconnect instead of `server has gone away`.
   database must both run `TZ=UTC`; the 2-hour context-pruning cutoff depends
   on it). Use `h.now()` for "the application's current time" so python and
   rust agree.
-* **Partial updates are explicit.** `polls_update(poll_id, PollUpdate(...))`
-  and `users_update(id, UserUpdate(...))` take typed changesets whose fields
+* **Partial updates are explicit.** `polls_update(poll_id, PollUpdate(...))`,
+  `users_update(id, UserUpdate(...))` and
+  `payment_update(id, PaymentUpdate(...))` take typed changesets whose fields
   default to "leave this column alone" — `None` included, on every column.
   Setting a nullable column to SQL `NULL` needs the marker:
   `users_update(1, UserUpdate(deleted_at=Clear()))`. Unknown field names raise
@@ -248,7 +249,7 @@ Ranking rows: exactly one of `option_id` / `special_value` per row;
 |---|---|
 | `payment_create(user_id, amount, telegram_payment_charge_id="", invoice_payload="") -> Payment` | unpaid/unprocessed; pass the charge id when known |
 | `payment_get(payment_id) -> Payment` | |
-| `payment_update(payment_id, **kw) -> Payment` | `telegram_payment_charge_id, amount, paid, processed, invoice_payload, refunded_at, refund_amount` |
+| `payment_update(payment_id, PaymentUpdate(...)) -> Payment` | `telegram_payment_charge_id`, `amount`, `paid`, `processed`, `invoice_payload`, `refunded_at`, `refund_amount`; `Clear()` for `NULL` |
 | `payment_list_by_user(user_id) -> [Payment]` | |
 | `payment_prune_expired()` | unrefunded older than `2 × RECEIPT_VALIDITY_BACKLOG` (48h) |
 | `support_ticket_create(info, is_payment_support=False, resolved=False) -> SupportTicket` | |

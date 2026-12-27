@@ -8,7 +8,15 @@ tickets both the `/support` command and the payment flow create.
 
 from __future__ import annotations
 
+from datetime import datetime
+from typing import Optional
+
 from database import backend
+
+#: Set a nullable column to SQL `NULL`
+#: (`payment_update(id, refunded_at=CLEAR)`). `None`, or leaving the argument
+#: out, means "don't touch this column".
+CLEAR = backend.CLEAR
 
 
 def payment_create(
@@ -47,14 +55,37 @@ def payment_get_by_charge_id(telegram_payment_charge_id: str):
         return None
 
 
-def payment_update(payment_id: int, **kwargs):
+def payment_update(
+    payment_id: int,
+    *,
+    telegram_payment_charge_id: Optional[str] = None,
+    amount: Optional[int] = None,
+    paid: Optional[bool] = None,
+    processed: Optional[bool] = None,
+    invoice_payload: Optional[str] = None,
+    refunded_at: Optional[datetime] | backend.Clear = None,
+    refund_amount: Optional[int] = None,
+):
     """
-    Partial update: only the supplied columns are written.
+    Partial update: `None` leaves that column alone.
 
-    `refunded_at` follows the double-`None` convention: omitted = leave alone,
-    `None` = clear the column, a datetime = set it.
+    `refunded_at` is nullable; pass `CLEAR` to set it to SQL `NULL`. The
+    columns are spelled out, and the bridge's `backend.PaymentUpdate` is
+    generated with the same names, so a typo is a type error rather than a
+    silent no-op.
     """
-    return backend.rust().payment_update(payment_id, **kwargs)
+    return backend.rust().payment_update(
+        payment_id,
+        backend.PaymentUpdate(
+            telegram_payment_charge_id=telegram_payment_charge_id,
+            amount=amount,
+            paid=paid,
+            processed=processed,
+            invoice_payload=invoice_payload,
+            refunded_at=refunded_at,
+            refund_amount=refund_amount,
+        ),
+    )
 
 
 def payment_apply_voter_increase(
