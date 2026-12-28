@@ -30,8 +30,9 @@ from __future__ import annotations
 import asyncio
 import datetime
 import functools
-import os
 from typing import Optional
+
+from process_env import first_env, int_env
 
 # Re-exported for the api layer, which catches them: these have to be real
 # objects at runtime, not just a `TYPE_CHECKING` facade.
@@ -102,15 +103,13 @@ def init(url: str | None = None, max_size: int | None = None) -> Db:
     handle = _handle()
     if handle.is_pool_initialised():
         return handle
-    url = url or os.environ.get("RCV_DB_URL") or os.environ.get("DATABASE_URL")
+    url = url or first_env("RCV_DB_URL", "DATABASE_URL")
     if not url:
         raise RuntimeError(
             "the database URL is not configured: set database.* in the config "
             "file (or RCV_DB_URL / DATABASE_URL)"
         )
-    size = max_size or int(
-        os.environ.get("RCV_DB_POOL_SIZE") or DEFAULT_POOL_SIZE
-    )
+    size = max_size or int_env("RCV_DB_POOL_SIZE", DEFAULT_POOL_SIZE)
     handle.init_pool(url, max_size=size)
     return handle
 
@@ -155,4 +154,4 @@ def execute_batch(sql: str) -> None:
 
     Not to be used by bot code: everything else goes through `database.api`.
     """
-    rust().execute_batch(sql)
+    rust().execute_batch(sql=sql)

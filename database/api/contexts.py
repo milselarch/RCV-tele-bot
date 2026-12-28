@@ -142,7 +142,11 @@ def callback_context_get(
     rust = backend.rust()
     try:
         return _callback_row(
-            rust.callback_context_get(user_id, chat_id, str(context_type))
+            rust.callback_context_get(
+                user_id=user_id,
+                chat_id=chat_id,
+                context_type=str(context_type),
+            )
         )
     except backend.NotFound:
         return None
@@ -157,7 +161,9 @@ def callback_context_get_for_chat(
     rust = backend.rust()
     try:
         return _callback_row(
-            rust.callback_context_get_for_chat(user_id, chat_id)
+            rust.callback_context_get_for_chat(
+                user_id=user_id, chat_id=chat_id
+            )
         )
     except backend.NotFound:
         return None
@@ -174,7 +180,10 @@ def callback_context_save_state(
     """
     return _callback_row(
         backend.rust().callback_context_save_state(
-            user_id, chat_id, str(context_type), state_json
+            user_id=user_id,
+            chat_id=chat_id,
+            context_type=str(context_type),
+            state_json=state_json,
         )
     )
 
@@ -186,7 +195,7 @@ def callback_context_delete(
     Drop this (user, chat, type) context; True if a row was removed.
     """
     return backend.rust().callback_context_delete(
-        user_id, chat_id, str(context_type)
+        user_id=user_id, chat_id=chat_id, context_type=str(context_type)
     )
 
 
@@ -194,7 +203,7 @@ def callback_context_delete_row(context_id: int) -> bool:
     """
     Delete by primary key.
     """
-    return backend.rust().callback_context_delete_by_id(context_id)
+    return backend.rust().callback_context_delete_by_id(context_id=context_id)
 
 
 def prune_expired_callback_contexts() -> None:
@@ -215,7 +224,11 @@ def message_context_get(
     rust = backend.rust()
     try:
         return _message_row(
-            rust.message_context_get(user_id, message_id, str(context_type))
+            rust.message_context_get(
+                user_id=user_id,
+                message_id=message_id,
+                context_type=str(context_type),
+            )
         )
     except backend.NotFound:
         return None
@@ -230,7 +243,9 @@ def message_context_get_for_message(
     rust = backend.rust()
     try:
         return _message_row(
-            rust.message_context_get_for_message(user_id, message_id)
+            rust.message_context_get_for_message(
+                user_id=user_id, message_id=message_id
+            )
         )
     except backend.NotFound:
         return None
@@ -247,7 +262,10 @@ def message_context_save_state(
     """
     return _message_row(
         backend.rust().message_context_save_state(
-            user_id, message_id, str(context_type), state_json
+            user_id=user_id,
+            message_id=message_id,
+            context_type=str(context_type),
+            state_json=state_json,
         )
     )
 
@@ -259,7 +277,7 @@ def message_context_delete(
     Drop this (user, message, type) context; True if a row was removed.
     """
     return backend.rust().message_context_delete(
-        user_id, message_id, str(context_type)
+        user_id=user_id, message_id=message_id, context_type=str(context_type)
     )
 
 
@@ -267,7 +285,7 @@ def message_context_delete_row(context_id: int) -> bool:
     """
     Delete by primary key.
     """
-    return backend.rust().message_context_delete_by_id(context_id)
+    return backend.rust().message_context_delete_by_id(context_id=context_id)
 
 
 def prune_expired_message_contexts() -> None:

@@ -89,7 +89,7 @@ class PollRow(object):
         """
         from database.api import users
 
-        return users.user_get_by_id(self.creator_id)
+        return users.user_get_by_id(user_id=self.creator_id)
 
     def get_user_id(self) -> UserID:
         """
@@ -148,7 +148,7 @@ def poll_get(poll_id: int) -> PollRow:
     """
     rust = backend.rust()
     try:
-        return PollRow.from_row(rust.polls_get(poll_id))
+        return PollRow.from_row(rust.polls_get(poll_id=poll_id))
     except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
@@ -172,7 +172,7 @@ def poll_get_or_none_by_creator(
     rust = backend.rust()
     try:
         return PollRow.from_row(
-            rust.polls_get_as_creator(poll_id, creator_id)
+            rust.polls_get_as_creator(poll_id=poll_id, user_id=creator_id)
         )
     except backend.NotFound:
         return None
@@ -184,7 +184,7 @@ def poll_get_is_closed(poll_id: int) -> Result[bool, None]:
     """
     rust = backend.rust()
     try:
-        return Ok(rust.polls_get_is_closed(poll_id))
+        return Ok(rust.polls_get_is_closed(poll_id=poll_id))
     except backend.NotFound:
         return Err(None)
 
@@ -198,7 +198,9 @@ def poll_get_as_creator(
     rust = backend.rust()
     try:
         return Ok(
-            PollRow.from_row(rust.polls_get_as_creator(poll_id, user_id))
+            PollRow.from_row(
+                rust.polls_get_as_creator(poll_id=poll_id, user_id=user_id)
+            )
         )
     except backend.NotFound:
         return Err(DoesNotExist(poll_id))
@@ -213,7 +215,7 @@ def poll_read_poll_metadata(poll_id: int) -> PollMetadataRow:
     rust = backend.rust()
     try:
         return PollMetadataRow.from_row(
-            rust.polls_read_poll_metadata(poll_id)
+            rust.polls_read_poll_metadata(poll_id=poll_id)
         )
     except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
@@ -225,7 +227,7 @@ def poll_owned_polls(user_id: int) -> List[PollRow]:
     """
     return [
         PollRow.from_row(row)
-        for row in backend.rust().polls_owned_polls(user_id)
+        for row in backend.rust().polls_owned_polls(user_id=user_id)
     ]
 
 
@@ -233,7 +235,7 @@ def poll_count_polls_created(user_id: int) -> int:
     """
     How many polls the user created (subscription limit check).
     """
-    return backend.rust().polls_count_polls_created(user_id)
+    return backend.rust().polls_count_polls_created(user_id=user_id)
 
 
 # ------------------------------------------------------------------ writes --
@@ -259,10 +261,10 @@ def poll_create(
     open_time = open_time or backend.now()
     return PollRow.from_row(
         backend.rust().polls_create(
-            desc,
-            creator_id,
-            open_time,
-            close_time,
+            desc=desc,
+            creator_id=creator_id,
+            open_time=open_time,
+            close_time=close_time,
             vote_algorithm=vote_algorithm,
             open_registration=open_registration,
             max_voters=max_voters,
@@ -283,7 +285,7 @@ def poll_create_many(rows: Sequence[Sequence]) -> int:
     rows = [tuple(row) for row in rows]
     if not rows:
         return 0
-    return backend.rust().polls_create_many(rows)
+    return backend.rust().polls_create_many(rows=rows)
 
 
 def poll_update(
@@ -324,7 +326,9 @@ def poll_update(
         deleted_voters=deleted_voters,
     )
     try:
-        return PollRow.from_row(rust.polls_update(poll_id, update))
+        return PollRow.from_row(
+            rust.polls_update(poll_id=poll_id, update=update)
+        )
     except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
@@ -335,7 +339,9 @@ def poll_set_closed(poll_id: int, closed: bool) -> PollRow:
     """
     rust = backend.rust()
     try:
-        return PollRow.from_row(rust.polls_set_closed(poll_id, closed))
+        return PollRow.from_row(
+            rust.polls_set_closed(poll_id=poll_id, closed=closed)
+        )
     except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
@@ -348,7 +354,9 @@ def poll_set_poll_status(poll_id: int, closed: bool) -> PollRow:
     """
     rust = backend.rust()
     try:
-        return PollRow.from_row(rust.polls_set_poll_status(poll_id, closed))
+        return PollRow.from_row(
+            rust.polls_set_poll_status(poll_id=poll_id, closed=closed)
+        )
     except backend.NotFound as e:
         raise DoesNotExist(poll_id) from e
 
@@ -357,35 +365,37 @@ def poll_bump_num_voters(poll_id: int) -> None:
     """
     Increment `num_voters` in place (no read-modify-write race).
     """
-    return backend.rust().polls_bump_num_voters(poll_id)
+    return backend.rust().polls_bump_num_voters(poll_id=poll_id)
 
 
 def poll_bump_num_votes(poll_id: int) -> None:
     """
     Increment `num_votes` in place.
     """
-    return backend.rust().polls_bump_num_votes(poll_id)
+    return backend.rust().polls_bump_num_votes(poll_id=poll_id)
 
 
 def poll_bump_deleted_voters(poll_id: int) -> None:
     """
     Increment `deleted_voters` in place.
     """
-    return backend.rust().polls_bump_deleted_voters(poll_id)
+    return backend.rust().polls_bump_deleted_voters(poll_id=poll_id)
 
 
 def poll_delete_owned(poll_id: int, creator_id: int) -> int:
     """
     Ownership-checked delete; returns the number of rows removed.
     """
-    return backend.rust().polls_delete_owned(poll_id, creator_id)
+    return backend.rust().polls_delete_owned(
+        poll_id=poll_id, creator_id=creator_id
+    )
 
 
 def poll_delete(poll_id: int) -> int:
     """
     Delete by id with **no** ownership check (admin paths).
     """
-    return backend.rust().polls_delete(poll_id)
+    return backend.rust().polls_delete(poll_id=poll_id)
 
 
 __all__ = [

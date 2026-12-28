@@ -81,8 +81,8 @@ def poll_voter_register(
     rust = backend.rust()
     try:
         row, created = rust.poll_voter_register(
-            poll_id,
-            user_id,
+            poll_id=poll_id,
+            user_id=user_id,
             ignore_voter_limit=ignore_voter_limit,
             from_whitelist=from_whitelist,
         )
@@ -104,7 +104,9 @@ def poll_voter_get_or_create(
     racing callers can see `created=True`. The flag is informational; the row
     they get back is the same one.
     """
-    row, created = backend.rust().poll_voter_get_or_create(poll_id, user_id)
+    row, created = backend.rust().poll_voter_get_or_create(
+        poll_id=poll_id, user_id=user_id
+    )
     return PollVoterRow.from_row(row), created
 
 
@@ -116,7 +118,9 @@ def poll_voter_get(
 
     `Err(DoesNotExist)` means "not registered for this poll".
     """
-    row = backend.rust().poll_voter_get(poll_id, user_id)
+    row = backend.rust().poll_voter_get(
+        poll_id=poll_id, user_id=user_id
+    )
     if row is None:
         return Err(DoesNotExist(poll_id))
     return Ok(PollVoterRow.from_row(row))
@@ -126,7 +130,8 @@ def poll_voter_is_voter(poll_id: int, user_id: int) -> bool:
     """
     Whether the user is registered to vote for the poll.
     """
-    return backend.rust().poll_voter_get(poll_id, user_id) is not None
+    rust = backend.rust()
+    return rust.poll_voter_get(poll_id=poll_id, user_id=user_id) is not None
 
 
 def poll_voters_for_poll(poll_id: int) -> List[PollVoterRow]:
@@ -135,7 +140,7 @@ def poll_voters_for_poll(poll_id: int) -> List[PollVoterRow]:
     """
     return [
         PollVoterRow.from_row(row)
-        for row in backend.rust().poll_voters_for_poll(poll_id)
+        for row in backend.rust().poll_voters_for_poll(poll_id=poll_id)
     ]
 
 
@@ -153,7 +158,7 @@ def poll_voters_with_users(
             PollVoterRow.from_row(row.voter),
             None if row.user is None else UserRow.from_row(row.user),
         )
-        for row in backend.rust().poll_voters_with_users(poll_id)
+        for row in backend.rust().poll_voters_with_users(poll_id=poll_id)
     ]
 
 
@@ -161,7 +166,7 @@ def poll_voter_mark_voted(poll_voter_id: int) -> None:
     """
     Mark a registration as having cast a vote.
     """
-    return backend.rust().poll_voter_mark_voted(poll_voter_id)
+    return backend.rust().poll_voter_mark_voted(poll_voter_id=poll_voter_id)
 
 
 def poll_voters_batch_insert(poll_id: int, user_ids: Sequence[int]) -> int:
@@ -174,7 +179,9 @@ def poll_voters_batch_insert(poll_id: int, user_ids: Sequence[int]) -> int:
     user_ids = [int(user_id) for user_id in user_ids]
     if not user_ids:
         return 0
-    return backend.rust().poll_voters_batch_insert(poll_id, user_ids)
+    return backend.rust().poll_voters_batch_insert(
+        poll_id=poll_id, user_ids=user_ids
+    )
 
 
 def poll_has_voted(poll_id: int, user_id: int) -> bool:
@@ -183,7 +190,7 @@ def poll_has_voted(poll_id: int, user_id: int) -> bool:
 
     Unregistered users count as "has not voted" (there is no row to mark).
     """
-    return backend.rust().has_voted(poll_id, user_id)
+    return backend.rust().has_voted(poll_id=poll_id, user_id=user_id)
 
 
 __all__ = [

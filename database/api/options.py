@@ -46,7 +46,7 @@ def poll_options_for_poll(poll_id: int) -> List[PollOptionRow]:
     """
     return [
         PollOptionRow.from_row(row)
-        for row in backend.rust().poll_options_for_poll(poll_id)
+        for row in backend.rust().poll_options_for_poll(poll_id=poll_id)
     ]
 
 
@@ -56,7 +56,9 @@ def poll_option_get(option_id: int) -> PollOptionRow:
     """
     rust = backend.rust()
     try:
-        return PollOptionRow.from_row(rust.poll_option_get(option_id))
+        return PollOptionRow.from_row(
+            rust.poll_option_get(option_id=option_id)
+        )
     except backend.NotFound as e:
         raise DoesNotExist(option_id) from e
 
@@ -78,7 +80,7 @@ def poll_options_batch_insert(poll_id: int, rows: Sequence[Sequence]) -> int:
     rows = [(str(name), int(number)) for name, number in rows]
     if not rows:
         return 0
-    return backend.rust().poll_options_batch_insert(poll_id, rows)
+    return backend.rust().poll_options_batch_insert(poll_id=poll_id, rows=rows)
 
 
 def poll_option_create(

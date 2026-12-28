@@ -94,7 +94,7 @@ def upgrade_legacy_schema() -> None:
     exists. A database created from `database/schema.sql` is already correct,
     so the statements are no-ops there.
     """
-    backend.execute_batch(LEGACY_SCHEMA_UPGRADES)
+    backend.execute_batch(sql=LEGACY_SCHEMA_UPGRADES)
 
 
 def initialize_db(db_config, url: str | None = None) -> None:
@@ -114,8 +114,8 @@ def initialize_db(db_config, url: str | None = None) -> None:
             host=getattr(db_config, "host", "localhost"),
             port=getattr(db_config, "port", None) or DEFAULT_PORT,
         )
-    backend.init(url)
-    backend.execute_batch(schema_sql())
+    backend.init(url=url)
+    backend.execute_batch(sql=schema_sql())
     upgrade_legacy_schema()
 
 
@@ -130,4 +130,4 @@ def truncate_all() -> None:
     statements = ["SET FOREIGN_KEY_CHECKS = 0"]
     statements += [f"TRUNCATE TABLE `{table}`" for table in TABLES]
     statements.append("SET FOREIGN_KEY_CHECKS = 1")
-    backend.execute_batch(";\n".join(statements) + ";")
+    backend.execute_batch(sql=";\n".join(statements) + ";")

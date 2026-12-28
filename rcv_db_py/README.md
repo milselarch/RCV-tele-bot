@@ -346,3 +346,8 @@ thread stalls every other handler. Size the executor to the pool's
 cd rcv_db_py && cargo build && cp target/debug/librcv_db_py.so /tmp/pymod/rcv_db_py.so
 cd /tmp/pymod && python3 /workspace/rcv_bot/rcv_db_py/smoke.py
 ```
+
+`smoke.py` imports `process_env` (the repository's single `os`/`sys` boundary,
+see `AGENTS.md`), so the repository root has to be importable too — when the
+script is run from inside `rcv_db_py/`, use
+`PYTHONPATH=.. python3 smoke.py`.

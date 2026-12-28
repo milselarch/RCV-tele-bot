@@ -108,6 +108,28 @@ Loose types are a bug waiting to happen; the data layer is typed end to end.
   recover (`UnknownContextType(ValueError)` with `context_id` / `raw_type`)
   rather than returning a half-typed object.
 
+### Named arguments
+
+Spell the argument names out at call sites once there is more than one — in
+particular for every `database.backend.rust()` call, and for any api function
+that takes more than one id (`poll_id`, `user_id`, `chat_id` are all `int`):
+
+```python
+# yes
+rust.callback_context_get(
+    user_id=user_id, chat_id=chat_id, context_type=str(context_type)
+)
+polls.poll_set_closed(poll_id=poll_id, closed=closed)
+
+# no: which int is which?
+rust.callback_context_get(user_id, chat_id, str(context_type))
+```
+
+A single obvious argument (`poll_get(poll_id)`) can stay positional, and
+`**kwargs`-style pass-through is not used at all (see "Type strictly"). The
+bridge methods are generated with real parameter names, so a wrong name is a
+`TypeError` at review time rather than a silently transposed id at runtime.
+
 ### Line length and layout
 
 79 columns, matching the existing files. The only tolerated overflow is a long
@@ -121,6 +143,30 @@ existing files are the reference. Import at module level; a function-local
 import is only acceptable with a comment explaining a real cycle, and a
 `TYPE_CHECKING` import is usually the better answer when the name is only used
 in annotations.
+
+### Dangerous imports go through `process_env`
+
+`process_env.py` is the **only** module that imports `os`, `sys`,
+`subprocess`, `shutil`, `socket`, `signal`, `ctypes` or `multiprocessing`. It
+exposes narrow typed functions instead of the modules themselves —
+`env(name)`, `first_env(*names)`, `int_env(name, default)`,
+`exit_with(message)` — and everything else imports *those*:
+
+```python
+# yes: the call site says what it wants
+url = url or first_env("RCV_DB_URL", "DATABASE_URL")
+size = max_size or int_env("RCV_DB_POOL_SIZE", DEFAULT_POOL_SIZE)
+
+# no: mechanism leaks into every caller, and a reviewer has to grep for it
+url = url or os.environ.get("RCV_DB_URL") or os.environ.get("DATABASE_URL")
+```
+
+Add a wrapper when a new need appears rather than importing the module "just
+this once". `tests/test_import_boundaries.py` enforces this: it fails on a new
+direct import, and its `EXCEPTIONS` set (currently `bot.py`,
+`helpers/constants.py`, `helpers/config_loader.py`,
+`test_telegram_server/runtime.py`, `tests/parent_import.py`) is the list of
+pre-existing offenders still to migrate — delete a line after migrating one.
 
 ### Modules expose their surface
 
@@ -139,12 +185,11 @@ what raises, which transaction something belongs to).
   functions live on the `Db` handle (a `#[pyclass]`, not module-level
   functions) so `backend.rust()` can be annotated `-> Db`; update functions
   take typed changesets (`PollUpdate`, `UserUpdate`, `PaymentUpdate`) rather
-  than `**kwargs`,
-  so the stub lists the column names; and a nullable column is set to `NULL`
-  with the explicit `Clear()` marker, never with `None` (which means "leave
-  alone", like an omitted field). Losing any one of them silently turns mypy
-  back into a no-op — a module object, `**kwargs` or `Optional[Any]` has no
-  nameable type.
+  than `**kwargs`, so the stub lists the column names; and a nullable column
+  is set to `NULL` with the explicit `Clear()` marker, never with `None`
+  (which means "leave alone", like an omitted field). Losing any one of them
+  silently turns mypy back into a no-op — a module object, `**kwargs` or
+  `Optional[Any]` has no nameable type.
 * **`database/backend.py` re-exports the bridge's classes** (`Db`,
   `NotFound`, `PollUpdate`, ...) so that `database/api/*` never imports
   `rcv_db_py` itself and the pool guard stays in one place.

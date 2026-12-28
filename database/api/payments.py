@@ -29,7 +29,10 @@ def payment_create(
     Create an unpaid receipt for an invoice.
     """
     return backend.rust().payment_create(
-        user_id, amount, telegram_payment_charge_id, invoice_payload
+        user_id=user_id,
+        amount=amount,
+        telegram_payment_charge_id=telegram_payment_charge_id,
+        invoice_payload=invoice_payload,
     )
 
 
@@ -39,7 +42,7 @@ def payment_get(payment_id: int):
     """
     rust = backend.rust()
     try:
-        return rust.payment_get(payment_id)
+        return rust.payment_get(payment_id=payment_id)
     except backend.NotFound:
         return None
 
@@ -50,7 +53,9 @@ def payment_get_by_charge_id(telegram_payment_charge_id: str):
     """
     rust = backend.rust()
     try:
-        return rust.payment_get_by_charge_id(telegram_payment_charge_id)
+        return rust.payment_get_by_charge_id(
+            charge_id=telegram_payment_charge_id
+        )
     except backend.NotFound:
         return None
 
@@ -75,8 +80,8 @@ def payment_update(
     silent no-op.
     """
     return backend.rust().payment_update(
-        payment_id,
-        backend.PaymentUpdate(
+        payment_id=payment_id,
+        update=backend.PaymentUpdate(
             telegram_payment_charge_id=telegram_payment_charge_id,
             amount=amount,
             paid=paid,
@@ -101,7 +106,7 @@ def payment_apply_voter_increase(
     Returns `(initial_max_voters, new_max_voters, receipt)`.
     """
     return backend.rust().payment_apply_voter_increase(
-        poll_id, payment_id, voters_increase
+        poll_id=poll_id, payment_id=payment_id, voters_increase=voters_increase
     )
 
 
@@ -109,7 +114,7 @@ def payment_list_by_user(user_id: int):
     """
     Every receipt belonging to the user, oldest first.
     """
-    return backend.rust().payment_list_by_user(user_id)
+    return backend.rust().payment_list_by_user(user_id=user_id)
 
 
 def payment_prune_expired() -> None:
@@ -126,7 +131,7 @@ def support_ticket_create(
     Open a support ticket.
     """
     return backend.rust().support_ticket_create(
-        info, is_payment_support, resolved
+        info=info, is_payment_support=is_payment_support, resolved=resolved
     )
 
 
@@ -136,7 +141,7 @@ def support_ticket_get(ticket_id: int):
     """
     rust = backend.rust()
     try:
-        return rust.support_ticket_get(ticket_id)
+        return rust.support_ticket_get(ticket_id=ticket_id)
     except backend.NotFound:
         return None
 
@@ -145,4 +150,4 @@ def support_ticket_list(resolved: bool | None = None):
     """
     Every ticket (optionally filtered by resolved state), oldest first.
     """
-    return backend.rust().support_ticket_list(resolved)
+    return backend.rust().support_ticket_list(resolved=resolved)

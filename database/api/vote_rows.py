@@ -57,7 +57,7 @@ def vote_rankings_for_poll(poll_id: int) -> List[VoteRankingRow]:
     """
     return [
         VoteRankingRow.from_row(row)
-        for row in backend.rust().vote_rankings_for_poll(poll_id)
+        for row in backend.rust().vote_rankings_for_poll(poll_id=poll_id)
     ]
 
 
@@ -65,7 +65,7 @@ def vote_rankings_clear(poll_voter_id: int) -> int:
     """
     Delete all rankings for a voter; returns the number of rows removed.
     """
-    return backend.rust().vote_rankings_clear(poll_voter_id)
+    return backend.rust().vote_rankings_clear(poll_voter_id=poll_voter_id)
 
 
 def vote_rankings_replace(
@@ -74,7 +74,9 @@ def vote_rankings_replace(
     """
     Clear then insert one voter's rankings, atomically.
     """
-    return backend.rust().vote_rankings_replace(poll_voter_id, rows)
+    return backend.rust().vote_rankings_replace(
+        poll_voter_id=poll_voter_id, rows=rows
+    )
 
 
 def vote_cast(
@@ -89,7 +91,9 @@ def vote_cast(
     counted first vote.
     """
     rows = [(a, b, int(c)) for a, b, c in rows]
-    return backend.rust().cast_vote(poll_id, poll_voter_id, rows)
+    return backend.rust().cast_vote(
+        poll_id=poll_id, poll_voter_id=poll_voter_id, rows=rows
+    )
 
 
 __all__ = [

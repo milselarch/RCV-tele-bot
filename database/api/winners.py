@@ -54,7 +54,7 @@ def poll_winner_read_id(
     """
     rust = backend.rust()
     try:
-        return Ok(rust.poll_winner_read_id(poll_id))
+        return Ok(rust.poll_winner_read_id(poll_id=poll_id))
     except backend.NotFound:
         return Err(DoesNotExist(poll_id))
 
@@ -70,7 +70,7 @@ def poll_winner_get_or_create(
     `rcv_db/README.md`).
     """
     return PollWinnerRow.from_row(
-        backend.rust().poll_winner_save(poll_id, option_id)
+        backend.rust().poll_winner_save(poll_id=poll_id, option_id=option_id)
     )
 
 
@@ -78,7 +78,7 @@ def poll_winner_delete(poll_id: int) -> int:
     """
     Drop the cached winner (e.g. when a poll is reopened).
     """
-    return backend.rust().poll_winner_delete(poll_id)
+    return backend.rust().poll_winner_delete(poll_id=poll_id)
 
 
 __all__ = [

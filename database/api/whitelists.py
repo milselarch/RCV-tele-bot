@@ -43,14 +43,18 @@ def chat_whitelist_get_or_create(poll_id: int, chat_id: int):
     """
     Whitelist the chat for the poll -> `(row, created)`.
     """
-    return backend.rust().chat_whitelist_get_or_create(poll_id, chat_id)
+    return backend.rust().chat_whitelist_get_or_create(
+        poll_id=poll_id, chat_id=chat_id
+    )
 
 
 def chat_whitelist_is_whitelisted(poll_id: int, chat_id: int) -> bool:
     """
     Whether users may register for the poll from this chat.
     """
-    return backend.rust().chat_whitelist_is_whitelisted(poll_id, chat_id)
+    return backend.rust().chat_whitelist_is_whitelisted(
+        poll_id=poll_id, chat_id=chat_id
+    )
 
 
 def chat_whitelist_get(poll_id: int, chat_id: int):
@@ -59,7 +63,7 @@ def chat_whitelist_get(poll_id: int, chat_id: int):
     """
     rust = backend.rust()
     try:
-        return rust.chat_whitelist_get(poll_id, chat_id)
+        return rust.chat_whitelist_get(poll_id=poll_id, chat_id=chat_id)
     except backend.NotFound:
         return None
 
@@ -68,7 +72,9 @@ def chat_whitelist_delete(poll_id: int, chat_id: int) -> bool:
     """
     Remove the chat from the poll's whitelist; True if a row was removed.
     """
-    return backend.rust().chat_whitelist_delete(poll_id, chat_id)
+    return backend.rust().chat_whitelist_delete(
+        poll_id=poll_id, chat_id=chat_id
+    )
 
 
 def chat_whitelist_batch_insert(poll_id: int, chat_ids) -> None:
@@ -76,7 +82,9 @@ def chat_whitelist_batch_insert(poll_id: int, chat_ids) -> None:
     Whitelist several chats at once; duplicate pairs abort the batch.
     """
     chat_ids = list(chat_ids)
-    return backend.rust().chat_whitelist_batch_insert(poll_id, chat_ids)
+    return backend.rust().chat_whitelist_batch_insert(
+        poll_id=poll_id, chat_ids=chat_ids
+    )
 
 
 def username_whitelist_batch_insert(poll_id: int, rows) -> None:
@@ -87,14 +95,18 @@ def username_whitelist_batch_insert(poll_id: int, rows) -> None:
     means "not claimed yet".
     """
     rows = [(str(name), user_id) for name, user_id in rows]
-    return backend.rust().username_whitelist_batch_insert(poll_id, rows)
+    return backend.rust().username_whitelist_batch_insert(
+        poll_id=poll_id, rows=rows
+    )
 
 
 def username_whitelist_usernames_for_poll(poll_id: int):
     """
     Every whitelisted username for the poll, ordered by row id.
     """
-    return backend.rust().username_whitelist_usernames_for_poll(poll_id)
+    return backend.rust().username_whitelist_usernames_for_poll(
+        poll_id=poll_id
+    )
 
 
 def username_whitelist_rows_for_poll(poll_id: int) -> list:
@@ -103,7 +115,9 @@ def username_whitelist_rows_for_poll(poll_id: int) -> list:
     """
     return [
         UsernameWhitelistRow.from_row(row)
-        for row in backend.rust().username_whitelist_rows_for_poll(poll_id)
+        for row in backend.rust().username_whitelist_rows_for_poll(
+            poll_id=poll_id
+        )
     ]
 
 
@@ -116,7 +130,7 @@ def username_whitelist_get(
     rust = backend.rust()
     try:
         return UsernameWhitelistRow.from_row(
-            rust.username_whitelist_get(poll_id, username)
+            rust.username_whitelist_get(poll_id=poll_id, username=username)
         )
     except backend.NotFound:
         return None
@@ -129,7 +143,7 @@ def username_whitelist_get_or_create(
     Resolve (creating an unlinked entry if needed) -> `(row, created)`.
     """
     row, created = backend.rust().username_whitelist_get_or_create(
-        poll_id, username
+        poll_id=poll_id, username=username
     )
     return UsernameWhitelistRow.from_row(row), created
 
@@ -141,5 +155,7 @@ def username_whitelist_set_user_id(
     Claim a whitelist entry for a user (links `usernamewhitelist.user_id`).
     """
     return UsernameWhitelistRow.from_row(
-        backend.rust().username_whitelist_set_user_id(entry_id, user_id)
+        backend.rust().username_whitelist_set_user_id(
+            entry_id=entry_id, user_id=user_id
+        )
     )

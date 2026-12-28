@@ -73,7 +73,7 @@ class UserRow(object):
         """
         from database.api import polls
 
-        return polls.poll_owned_polls(self.id)
+        return polls.poll_owned_polls(user_id=self.id)
 
 
 def _row(row) -> UserRow:
@@ -91,7 +91,7 @@ def user_get_by_tele_id(tele_id: int) -> UserRow:
     """
     rust = backend.rust()
     try:
-        return _row(rust.users_get_by_tele_id(tele_id))
+        return _row(rust.users_get_by_tele_id(tele_id=tele_id))
     except backend.NotFound as e:
         raise DoesNotExist(tele_id) from e
 
@@ -114,7 +114,7 @@ def user_get_by_id(user_id: int) -> UserRow:
     """
     rust = backend.rust()
     try:
-        return _row(rust.users_get_by_id(user_id))
+        return _row(rust.users_get_by_id(user_id=user_id))
     except backend.NotFound as e:
         raise DoesNotExist(user_id) from e
 
@@ -143,7 +143,9 @@ def user_select_by_username(username: str) -> List[UserRow]:
     Every user carrying this username (the index is not unique).
     """
     rust = backend.rust()
-    return [_row(row) for row in rust.users_select_by_username(username)]
+    return [
+        _row(row) for row in rust.users_select_by_username(username=username)
+    ]
 
 
 def user_get_or_none_by_tele_id(tele_id: int) -> Optional[UserRow]:
@@ -169,7 +171,7 @@ def user_ids_for_tele_ids(tele_ids: Sequence[int]) -> List[int]:
         return []
     return [
         row.id
-        for row in backend.rust().users_select_by_tele_ids(tele_ids)
+        for row in backend.rust().users_select_by_tele_ids(tele_ids=tele_ids)
     ]
 
 
@@ -185,7 +187,9 @@ def user_get_or_create(
     the admin "user already exists" path expects.
     """
     rust = backend.rust()
-    row, created = rust.users_get_or_create_by_tele_id(tele_id, username)
+    row, created = rust.users_get_or_create_by_tele_id(
+        tele_id=tele_id, username=username
+    )
     return _row(row), created
 
 
@@ -193,7 +197,9 @@ def user_create(tele_id: int, username: Optional[str] = None) -> UserRow:
     """
     Insert an account directly (tests / admin tooling).
     """
-    return _row(backend.rust().users_create(tele_id, username))
+    return _row(
+        backend.rust().users_create(tele_id=tele_id, username=username)
+    )
 
 
 def user_upsert_username(tele_id: int, username: str) -> UserRow:
@@ -203,7 +209,11 @@ def user_upsert_username(tele_id: int, username: str) -> UserRow:
     A single `INSERT ... ON DUPLICATE KEY UPDATE username = ?`, so there is no
     read-then-write window.
     """
-    return _row(backend.rust().users_upsert_username(tele_id, username))
+    return _row(
+        backend.rust().users_upsert_username(
+            tele_id=tele_id, username=username
+        )
+    )
 
 
 #: Set a nullable column to SQL `NULL` (`user_update(id, deleted_at=CLEAR)`).
@@ -229,8 +239,8 @@ def user_update(
     """
     return _row(
         backend.rust().users_update(
-            user_id,
-            backend.UserUpdate(
+            user_id=user_id,
+            update=backend.UserUpdate(
                 username=username,
                 credits=credits,
                 subscription_tier=subscription_tier,
@@ -272,7 +282,7 @@ def user_delete_account(
     )
     if logger is not None:
         logger.warning(f'Deleting user #{user_id} with tele_id #{tele_id}')
-    backend.rust().users_delete_account(tele_id)
+    backend.rust().users_delete_account(tele_id=tele_id)
     if logger is not None:
         logger.warning(f'Deleted user #{user_id} with tele_id #{tele_id}')
 
@@ -301,4 +311,4 @@ def user_batch_insert(rows) -> None:
     `rows` is a sequence of `(tele_id, username_or_None)`.
     """
     rows = [(int(tele_id), username) for tele_id, username in rows]
-    return backend.rust().users_batch_insert(rows)
+    return backend.rust().users_batch_insert(rows=rows)
