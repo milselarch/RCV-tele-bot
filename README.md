@@ -1,9 +1,9 @@
 # Ranked Choice Voting Telegram Bot
-Ranked choice voting telegram bot - try it at [@ranked_choice_voting_bot](https://t.me/ranked_choice_voting_bot)   
+Ranked choice voting telegram bot - try it at [@ranked_choice_voting_bot](https://t.me/ranked_choice_voting_bot).  
 Bot and webapp backends were written in Python3.12 using the python-telegram-bot bot
 library, with all database access going through a Rust layer (`rcv_db`, diesel)
 exposed to Python by a pyo3 bridge. Voting webapp interface integration was written in 
-Typescript using React and [react-telegram-web-app](https://github.com/vkruglikov/react-telegram-web-app) components. 
+TypeScript using React and [react-telegram-web-app](https://github.com/vkruglikov/react-telegram-web-app) components. 
 The actual poll result calculation logic has been moved to its
 own rust repo [https://github.com/milselarch/trie_rcv](https://github.com/milselarch/trie_rcv) that is 
 called from Python via a maturin bridge.
@@ -139,17 +139,23 @@ Project was built using `Python3.12`
    `uvicorn webapp:app --host 0.0.0.0 --port <YOUR_PORT_NUMBER>`
 
 ## Docker Deployment
-To run supporting redis and mysql containers, create 
+To run supporting Redis and MariaDB containers, create 
 a `db_user_pw.txt` file with your DB password and 
 run the following command from the project root:
+
 ```shell
-docker-compose -f ./docker-compose.mariadb.yml up -d
+sudo docker compose -f ./docker-compose.dev.yml up -d
 ```
 
 Tear down everything including volumes with:
 ```shell
-docker compose -f .\docker-compose.mariadb.yml down -v
+sudo docker compose -f ./docker-compose.dev.yml down -v
 ```
+
+There's also a docker compose for starting the MariaDB containers 
+directly at `docker-compose.mariadb.yml`:
+1. `sudo docker compose -f ./docker-compose.mariadb.yml up`diesel = { version = "2.3",
+2. `sudo docker compose -f ./docker-compose.mariadb.yml down`
 
 ### Schema
 
@@ -287,7 +293,7 @@ typing, where SQL is allowed, how the stubs and tests are regenerated/run).
 7. simple yes / no poll support
 8. allow multiple poll option entries to be entered at once in interactive mode
 9. dockerization
-10. GitHub action for CI/CD
+10. GitHub Action for CI/CD
 11. add a todo bot (I ran out of bots)
     - auto-uncheck conditions
       - when any subconditions are unchecked

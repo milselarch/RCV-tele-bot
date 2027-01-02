@@ -14,11 +14,23 @@ diesel = { version = "2.3", features = ["mysql", "chrono", "r2d2"] }
 chrono = "0.4"
 thiserror = "2"
 percent-encoding = "2"
+# Pulled in by diesel's `mysql` feature anyway; declared explicitly only so the
+# `custom-mysql-bindings` feature below can name it. Keep the requirement
+# inside diesel's (`>=0.2.5, <0.6.0`) or cargo will build two copies.
+mysqlclient-sys = "0.5"
 
 # Re-exported through `diesel::r2d2`, but pinned explicitly so the pooling
 # behaviour (`test_on_check_out` on by default, `idle_timeout` support) is
 # visible in this manifest rather than only in the transitive graph.
 r2d2 = "0.8"
+
+[features]
+# Generate the libmysqlclient bindings from the installed headers instead of
+# using mysqlclient-sys' pre-generated set. Needed on hosts whose client
+# library reports a version the crate has no bindings for (e.g. MariaDB
+# Connector/C 24.x on newer distros). Requires libclang, so it stays off by
+# default and CI keeps using the pinned bindings.
+custom-mysql-bindings = ["mysqlclient-sys/buildtime_bindgen"]
 
 [dev-dependencies]
 # The integration test suite (tests/integration.rs) needs a live MariaDB:

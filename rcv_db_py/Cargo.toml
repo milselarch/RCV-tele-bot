@@ -23,6 +23,10 @@ extension-module = ["pyo3/extension-module"]
 # behind a feature means `cargo build --release` still only builds the
 # extension module.
 stub-gen = []
+# Forwarded to `rcv_db`: generate mysql bindings at build time (see there).
+# `cargo build --release --features custom-mysql-bindings` on hosts whose
+# MariaDB connector is newer than mysqlclient-sys' pre-generated versions.
+custom-mysql-bindings = ["rcv_db/custom-mysql-bindings"]
 
 [dependencies]
 rcv_db = { path = "../rcv_db" }

@@ -134,6 +134,7 @@ celerybeat.pid
 *.yml
 !*.example.yml
 !docker-compose.mariadb.yml
+!docker-compose.dev.yml
 !.github/**/*.yml
 
 # Environments
