@@ -34,6 +34,7 @@ class DatabaseConfig(BaseModel):
     user: str = "rcv_user"
     password: str = ""
     host: str = "localhost"
+    port: int = 3306
 
 
 class TelegramConfig(BaseModel):

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import unittest
 
-from database import PollVoters, Polls, VoteRankings, PollWinners
+from database.api import polls, users, vote_rows, whitelists, winners
+from database.api import voters as voters_api
 from helpers import constants
 from unittests.base import BotTestCase
 from helpers.commands import Command
@@ -17,10 +18,9 @@ class TestVoting(BotTestCase):
         self.assert_text_contains(response, "vote has been registered")
         self.assert_text_contains(response, "1 / 2 voted")
 
-        voter_row = PollVoters.get(
-            (PollVoters.poll == poll_id)
-            & (PollVoters.user == self._user_db_id(voters[0]))
-        )
+        voter_row = voters_api.poll_voter_get(
+            poll_id, self._user_db_id(voters[0])
+        ).unwrap()
         self.assertTrue(voter_row.voted)
 
     def test_vote_without_colon_and_arrows(self):
@@ -44,14 +44,9 @@ class TestVoting(BotTestCase):
         self.assert_ok(response)
         self.assertIn("1 / 2 voted", response.last_text)
 
-        poll = Polls.get_by_id(poll_id)
+        poll = polls.poll_get(poll_id)
         self.assertEqual(1, poll.num_votes)
-        rankings = (
-            VoteRankings.select()
-            .join(PollVoters, on=(PollVoters.id == VoteRankings.poll_voter))
-            .where(PollVoters.poll == poll_id)
-        )
-        self.assertEqual(2, len(list(rankings)))
+        self.assertEqual(2, len(vote_rows.vote_rankings_for_poll(poll_id)))
 
     def test_withhold_special_vote(self):
         creator, voters, poll_id = self.make_poll_with_voters()
@@ -88,7 +83,7 @@ class TestVoting(BotTestCase):
         response = self.vote(alice, poll_id, "2 > 1")
         self.assert_text_contains(response, "vote has been registered")
         self.assertTrue(
-            PollVoters.is_poll_voter(poll_id, self._user_db_id(alice))
+            voters_api.poll_voter_is_voter(poll_id, self._user_db_id(alice))
         )
 
     def test_vote_from_whitelisted_group_chat_self_registers(self):
@@ -100,7 +95,7 @@ class TestVoting(BotTestCase):
         self.assert_text_contains(response, "vote has been registered")
         self.assertIn("1 / 1 voted", response.last_text)
         self.assertTrue(
-            PollVoters.is_poll_voter(poll_id, self._user_db_id(voter))
+            voters_api.poll_voter_is_voter(poll_id, self._user_db_id(voter))
         )
 
     def test_vote_from_unwhitelisted_group_chat_is_rejected(self):
@@ -184,7 +179,7 @@ class TestVoting(BotTestCase):
         response = self.h.command(f"/{Command.DONE}", user=alice)
         self.assert_text_contains(response, "vote has been registered")
         self.assertTrue(
-            PollVoters.is_poll_voter(poll_id, self._user_db_id(alice))
+            voters_api.poll_voter_is_voter(poll_id, self._user_db_id(alice))
         )
 
     def test_interactive_vote_rejects_invalid_option(self):
@@ -235,9 +230,7 @@ class TestVoting(BotTestCase):
         )
 
     def _user_db_id(self, user) -> int:
-        from database import Users
-
-        return Users.get(Users.tele_id == user.id).get_user_id()
+        return users.user_get_by_tele_id(user.id).get_user_id()
 
 
 class TestHasVoted(BotTestCase):
@@ -291,7 +284,7 @@ class TestPollResultsAndClose(BotTestCase):
         self.assert_ok(response)
         self.assertIn(f"poll {poll_id} closed", response.texts)
         self.assertIn("Poll winner is:", response.last_text)
-        self.assertTrue(Polls.get_by_id(poll_id).closed)
+        self.assertTrue(polls.poll_get(poll_id).closed)
 
     def test_close_poll_by_non_creator(self):
         creator, voters, poll_id = self.make_poll_with_voters()
@@ -299,7 +292,7 @@ class TestPollResultsAndClose(BotTestCase):
         self.assert_text_contains(
             response, "You're not the creator of this poll"
         )
-        self.assertFalse(Polls.get_by_id(poll_id).closed)
+        self.assertFalse(polls.poll_get(poll_id).closed)
 
     def test_close_poll_without_poll_id_uses_context(self):
         creator, voters, poll_id = self.make_poll_with_voters()
@@ -310,7 +303,7 @@ class TestPollResultsAndClose(BotTestCase):
         response = self.h.send(str(poll_id), user=creator)
         self.assert_ok(response)
         self.assertIn(f"poll {poll_id} closed", response.texts)
-        self.assertTrue(Polls.get_by_id(poll_id).closed)
+        self.assertTrue(polls.poll_get(poll_id).closed)
 
     def test_close_poll_with_invalid_format(self):
         creator = self.user(33_010, "creator")
@@ -343,15 +336,13 @@ class TestPollResultsAndClose(BotTestCase):
         self.vote(voter, poll_id, "withhold")
         self.assert_ok(self.close_poll(creator, poll_id))
 
-        cached_winner = PollWinners.get(PollWinners.poll == poll_id)
-        self.assertIsNone(cached_winner.option_id)
+        self.assertIsNone(winners.poll_winner_read_id(poll_id).unwrap())
 
         for _ in range(2):
             """
-            Regression: reading a cached no-winner result used to raise
-            AttributeError in PollWinners.read_poll_winner_id, so we
-            call the command to read the winner a second time to invoke
-            the cached result
+            Regression: reading a cached no-winner (tie) result used to raise
+            AttributeError when it dereferenced the missing option, so we call
+            the command twice to make sure the cached result is read back
             """
             response = self.h.command(
                 f"/{Command.POLL_RESULTS} {poll_id}", user=creator
@@ -415,9 +406,9 @@ class TestVoteAndVoterViews(BotTestCase):
     def test_view_voters_caps_large_vote_counts(self):
         creator = self.user(34_004, "creator")
         poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
-        Polls.update(num_votes=constants.MAX_DISPLAY_VOTE_COUNT).where(
-            Polls.id == poll_id
-        ).execute()
+        polls.poll_update(
+            poll_id, num_votes=constants.MAX_DISPLAY_VOTE_COUNT
+        )
         response = self.h.command(
             f"/{Command.VIEW_VOTERS} {poll_id}", user=creator
         )
@@ -501,8 +492,6 @@ class TestStartVoteParam(BotTestCase):
         )
 
     def test_start_whitelist_poll_id_whitelists_chat(self):
-        from database import ChatWhitelist
-
         creator = self.user(35_004, "creator")
         group = self.group()
         poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
@@ -515,7 +504,9 @@ class TestStartVoteParam(BotTestCase):
         self.assertIn(
             "Whitelisted chat for user self-registration", response.texts
         )
-        self.assertTrue(ChatWhitelist.is_whitelisted(poll_id, group.id))
+        self.assertTrue(
+            whitelists.chat_whitelist_is_whitelisted(poll_id, group.id)
+        )
 
 
 if __name__ == "__main__":

@@ -12,7 +12,6 @@ do to the machine they run on.
 from __future__ import annotations
 
 import os
-import shutil
 import sys
 import textwrap
 
@@ -131,20 +130,8 @@ def test_config_path() -> str:
     return _CONFIG_PATH
 
 
-def create_temp_dir(prefix: str = "case_") -> str:
-    """Create a unique throw-away directory under ``.test_run/tmp``."""
-    import uuid
-
-    base_dir = os.path.join(_test_run_dir(), "tmp")
-    os.makedirs(base_dir, exist_ok=True)
-    temp_dir = os.path.join(base_dir, f"{prefix}{uuid.uuid4().hex}")
-    os.makedirs(temp_dir, exist_ok=False)
-    return temp_dir
+def get_env(name: str, default: str | None = None) -> str | None:
+    """Read an environment variable without importing ``os`` elsewhere."""
+    return os.environ.get(name, default)
 
 
-def remove_dir(path: str) -> None:
-    shutil.rmtree(path, ignore_errors=True)
-
-
-def path_join(*parts: str) -> str:
-    return os.path.join(*parts)

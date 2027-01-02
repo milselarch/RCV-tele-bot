@@ -1,16 +1,16 @@
 from typing import Dict, Callable, Coroutine
 
-from database import Users
+from database.api.users import UserRow
 from telegram import Update as BaseTeleUpdate
 from helpers.commands import Command
 
 
 class ModifiedTeleUpdate(object):
     def __init__(
-        self, update: BaseTeleUpdate, user: Users
+        self, update: BaseTeleUpdate, user: UserRow
     ):
         self.update: BaseTeleUpdate = update
-        self.user: Users = user
+        self.user: UserRow = user
 
     @property
     def callback_query(self):

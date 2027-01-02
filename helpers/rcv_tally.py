@@ -5,7 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from aioredlock import LockError
 from result import Result, Err, Ok
 
-from database import PollWinners, Polls, VoteRankings, PollVoters
+from database.api import polls, vote_rows, winners
+from database.api.polls import PollRow
 from helpers.message_buillder import MessageBuilder
 from helpers.redis_cache_manager import RedisCacheManager, GetPollWinnerStatus
 from py_rcv import VotesCounter as PyVotesCounter, PyEliminationStrategies
@@ -18,7 +19,7 @@ ranked choice poll
 
 @dataclasses.dataclass
 class GetPollWinnerInfo(object):
-    poll: Polls
+    poll: PollRow
     poll_winner_id: int | None
     status: GetPollWinnerStatus
 
@@ -26,7 +27,7 @@ class GetPollWinnerInfo(object):
 @dataclasses.dataclass
 class DeterminePollWinnerInfo(object):
     winning_option_id: int | None
-    poll: Polls
+    poll: PollRow
 
 
 class RCVTally(object):
@@ -34,12 +35,11 @@ class RCVTally(object):
         self.cache = RedisCacheManager()
 
     @staticmethod
-    def fetch_poll(poll_id: int) -> Result[Polls, MessageBuilder]:
+    def fetch_poll(poll_id: int) -> Result[PollRow, MessageBuilder]:
         error_message = MessageBuilder()
 
-        try:
-            poll = Polls.select().where(Polls.id == poll_id).get()
-        except Polls.DoesNotExist:
+        poll = polls.poll_get_or_none(poll_id)
+        if poll is None:
             error_message.add(f'poll {poll_id} does not exist')
             return Err(error_message)
 
@@ -80,30 +80,25 @@ class RCVTally(object):
         # get votes for the poll sorted by PollVoter and from
         # the lowest ranking option (most favored)
         # to the highest ranking option (least favored)
-        votes = VoteRankings.select().join(
-            PollVoters, on=(PollVoters.id == VoteRankings.poll_voter)
-        ).where(
-            PollVoters.poll == poll_id
-        ).order_by(
-            PollVoters.id, VoteRankings.ranking.asc()  # TODO: test ordering
-        )
+        # ordered (poll_voter_id, ranking) by the api layer — the aggregator
+        # requires each voter's preference list to arrive contiguously
+        votes = vote_rows.vote_rankings_for_poll(poll_id)
 
         prev_voter_id, num_votes_cast = None, 0
         votes_aggregator = PyVotesCounter(elimination_strategy=vote_strategy)
 
         for vote_ranking in votes:
-            option_row = vote_ranking.option
-            voter_id = vote_ranking.poll_voter.id
+            voter_id = vote_ranking.poll_voter_id
 
             if prev_voter_id != voter_id:
                 votes_aggregator.flush_votes()
                 prev_voter_id = voter_id
                 num_votes_cast += 1
 
-            if option_row is None:
+            if vote_ranking.option_id is None:
                 vote_value = vote_ranking.special_value
             else:
-                vote_value = option_row.id
+                vote_value = vote_ranking.option_id
 
             # print('VOTE_VAL', vote_value, int(vote_value))
             votes_aggregator.insert_vote_ranking(voter_id, vote_value)
@@ -133,7 +128,7 @@ class RCVTally(object):
         poll winner, status of poll winner computation
         """
         assert isinstance(poll_id, int)
-        cache_result = PollWinners.read_poll_winner_id(poll_id)
+        cache_result = winners.poll_winner_read_id(poll_id)
 
         if cache_result.is_ok():
             poll_winner_id = cache_result.unwrap()
@@ -164,7 +159,7 @@ class RCVTally(object):
                 )
 
                 try:
-                    cache_result = PollWinners.read_poll_winner_id(poll_id)
+                    cache_result = winners.poll_winner_read_id(poll_id)
 
                     if cache_result.is_ok():
                         poll_winner_id = cache_result.unwrap()
@@ -196,9 +191,9 @@ class RCVTally(object):
                     poll = poll_winner_info.poll
 
                     # Store computed winner in the db
-                    PollWinners.build_from_fields(
-                        poll_id=poll_id, option_id=poll_winner_id
-                    ).get_or_create()
+                    winners.poll_winner_get_or_create(
+                        poll_id, poll_winner_id
+                    )
                 finally:
                     # Cancel the refresh task
                     refresh_task.cancel()

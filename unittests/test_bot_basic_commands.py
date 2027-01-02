@@ -95,17 +95,17 @@ class TestBasicCommands(BotTestCase):
         self.assert_text_contains(response, strings.COMMANDS_PROMPT)
 
     def test_users_middleware_creates_and_updates_user(self):
-        from database import Users
+        from database.api import users
 
         user = self.user(20_007, "first_name")
         self.h.command(f"/{Command.START}", user=user)
 
-        db_user = Users.get(Users.tele_id == user.id)
+        db_user = users.user_get_by_tele_id(user.id)
         self.assertEqual("first_name", db_user.username)
 
         renamed = self.user(user.id, "new_name")
         self.h.command(f"/{Command.START}", user=renamed)
-        db_user = Users.get(Users.tele_id == user.id)
+        db_user = users.user_get_by_tele_id(user.id)
         self.assertEqual("new_name", db_user.username)
 
     def test_sudo_user_can_reach_admin_commands(self):

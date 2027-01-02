@@ -7,15 +7,7 @@ import re
 import time
 import unittest
 
-from database import (
-    ChatWhitelist,
-    Payments,
-    PollOptions,
-    Polls,
-    PollVoters,
-    Users,
-    UsernameWhitelist,
-)
+from database.api import polls, users, voters, whitelists
 from helpers import strings
 from test_telegram_server.updates import FakeChat
 from unittests.base import BotTestCase
@@ -53,7 +45,7 @@ class TestEditPollTitle(BotTestCase):
             user=creator,
         )
         self.assert_text_contains(response, "poll title updated")
-        self.assertEqual("Brand new title", Polls.get_by_id(poll_id).desc)
+        self.assertEqual("Brand new title", polls.poll_get(poll_id).desc)
 
     def test_edit_title_non_creator(self):
         creator = self.user(50_003, "creator")
@@ -88,7 +80,7 @@ class TestEditPollTitle(BotTestCase):
         self.assertIn("Enter the new title", response.last_text)
         response = self.h.send("Context new title", user=creator)
         self.assert_text_contains(response, "poll title updated")
-        self.assertEqual("Context new title", Polls.get_by_id(poll_id).desc)
+        self.assertEqual("Context new title", polls.poll_get(poll_id).desc)
 
     def test_done_in_edit_title_context(self):
         creator = self.user(50_008, "creator")
@@ -132,7 +124,7 @@ class TestEditPollStrategy(BotTestCase):
             "Selected elimination strategy: RankedPairs", response.texts
         )
         self.assertIn("voting algorithm updated", response.last_text)
-        poll = Polls.get_by_id(poll_id)
+        poll = polls.poll_get(poll_id)
         self.assertEqual(2, poll.vote_algorithm)
 
     def test_strategy_update_by_number(self):
@@ -144,7 +136,7 @@ class TestEditPollStrategy(BotTestCase):
         )
         self.assert_ok(response)
         self.assertIn("CondorcetRankedPairs", response.texts[0])
-        self.assertEqual(3, Polls.get_by_id(poll_id).vote_algorithm)
+        self.assertEqual(3, polls.poll_get(poll_id).vote_algorithm)
 
     def test_strategy_unchanged(self):
         creator = self.user(51_004, "creator")
@@ -183,14 +175,10 @@ class TestWhitelistUsername(BotTestCase):
             f"/{Command.WHITELIST_USERNAME} {poll_id} newbie", user=creator
         )
         self.assert_text_contains(response, "newbie has been whitelisted")
-        self.assertTrue(
-            UsernameWhitelist.build_from_fields(
-                poll_id=poll_id, username="newbie"
-            )
-            .safe_get()
-            .is_ok()
+        self.assertIsNotNone(
+            whitelists.username_whitelist_get(poll_id, "newbie")
         )
-        self.assertEqual(2, Polls.get_by_id(poll_id).num_voters)
+        self.assertEqual(2, polls.poll_get(poll_id).num_voters)
 
     def test_whitelist_username_invalid_format(self):
         response = self.h.command(f"/{Command.WHITELIST_USERNAME} 1")
@@ -222,9 +210,7 @@ class TestWhitelistUsername(BotTestCase):
     def test_whitelist_username_at_voter_limit(self):
         creator = self.user(52_004, "creator")
         poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
-        Polls.update(max_voters=1, num_voters=1).where(
-            Polls.id == poll_id
-        ).execute()
+        polls.poll_update(poll_id, max_voters=1, num_voters=1)
         response = self.h.command(
             f"/{Command.WHITELIST_USERNAME} {poll_id} newbie", user=creator
         )
@@ -242,9 +228,9 @@ class TestRegisterUserId(BotTestCase):
         )
         self.assert_ok(response)
         self.assertIn(f"User #{target.id} registered", response.last_text)
-        target_db = Users.get(Users.tele_id == target.id)
+        target_db = users.user_get_by_tele_id(target.id)
         self.assertTrue(
-            PollVoters.is_poll_voter(poll_id, target_db.get_user_id())
+            voters.poll_voter_is_voter(poll_id, target_db.get_user_id())
         )
 
     def test_register_user_id_invalid_format(self):
@@ -300,9 +286,7 @@ class TestRegisterUserId(BotTestCase):
         target = self.user(53_010, "target")
         self.h.command(f"/{Command.START}", user=target)
         poll_id, _ = self.create_poll(creator=creator, voters=["@alice"])
-        Polls.update(max_voters=1, num_voters=1).where(
-            Polls.id == poll_id
-        ).execute()
+        polls.poll_update(poll_id, max_voters=1, num_voters=1)
         response = self.h.command(
             f"/{Command.REGISTER_USER_ID} {poll_id} {target.id}", user=creator
         )
@@ -324,7 +308,9 @@ class TestWhitelistChatRegistration(BotTestCase):
             "Whitelisted chat for user self-registration", response.texts
         )
         self.assertIn(f"Poll #{poll_id}", response.last_text)
-        self.assertTrue(ChatWhitelist.is_whitelisted(poll_id, group.id))
+        self.assertTrue(
+            whitelists.chat_whitelist_is_whitelisted(poll_id, group.id)
+        )
 
     def test_whitelist_chat_duplicate(self):
         creator = self.user(54_001, "creator")
@@ -383,7 +369,9 @@ class TestWhitelistChatRegistration(BotTestCase):
         self.assert_text_contains(
             response, "Removed user self-registration chat whitelist"
         )
-        self.assertFalse(ChatWhitelist.is_whitelisted(poll_id, group.id))
+        self.assertFalse(
+            whitelists.chat_whitelist_is_whitelisted(poll_id, group.id)
+        )
 
     def test_blacklist_chat_not_whitelisted(self):
         creator = self.user(54_006, "creator")
@@ -447,7 +435,7 @@ class TestDeletePoll(BotTestCase):
         )
         self.assert_text_contains(response, f"Poll #{poll_id}")
         self.assertIn("deleted", response.last_text)
-        self.assertFalse(Polls.select().where(Polls.id == poll_id).exists())
+        self.assertIsNone(polls.poll_get_or_none(poll_id))
 
     def test_delete_poll_force_em_dash(self):
         creator = self.user(55_006, "creator")
@@ -456,7 +444,7 @@ class TestDeletePoll(BotTestCase):
             f"/{Command.DELETE_POLL} {poll_id} —force", user=creator
         )
         self.assert_text_contains(response, "deleted")
-        self.assertFalse(Polls.select().where(Polls.id == poll_id).exists())
+        self.assertIsNone(polls.poll_get_or_none(poll_id))
 
     def test_delete_poll_other_user_cannot_delete(self):
         creator = self.user(55_007, "creator")
@@ -466,7 +454,7 @@ class TestDeletePoll(BotTestCase):
             f"/{Command.DELETE_POLL} {poll_id} --force", user=stranger
         )
         self.assert_text_contains(response, f"poll #{poll_id} not found")
-        self.assertTrue(Polls.select().where(Polls.id == poll_id).exists())
+        self.assertIsNotNone(polls.poll_get_or_none(poll_id))
 
 
 class TestDeleteAccount(BotTestCase):
@@ -513,7 +501,7 @@ class TestDeleteAccount(BotTestCase):
             f"/{Command.DELETE_ACCOUNT} {token}", user=user
         )
         self.assert_text_contains(response, "Account deleted successfully")
-        db_user = Users.get(Users.tele_id == user.id)
+        db_user = users.user_get_by_tele_id(user.id)
         self.assertIsNotNone(db_user.deleted_at)
 
     def test_deleted_user_cannot_interact(self):
